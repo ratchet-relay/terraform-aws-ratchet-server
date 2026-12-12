@@ -86,7 +86,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A module opts in by putting the BEGIN_TF_DOCS and END_TF_DOCS markers in its README.
+      # A module opts in by putting the <!-- BEGIN_TF_DOCS --> and <!-- END_TF_DOCS --> comments in
+      # its README. Match the whole comment: a README may name the markers in its text.
       - name: READMEs match the code
         run: |
           failed=0
@@ -97,7 +98,7 @@ jobs:
               echo "::error file=$readme::out of date: run terraform-docs --config .terraform-docs.yml $d"
               failed=1
             fi
-          done < <(grep -l -r --include=README.md 'BEGIN_TF_DOCS' .)
+          done < <(grep -l -r -F --include=README.md '<!-- BEGIN_TF_DOCS -->' .)
           exit $failed
 
   unit-tests:
