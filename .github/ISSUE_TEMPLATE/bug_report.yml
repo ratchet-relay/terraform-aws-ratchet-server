@@ -1,0 +1,70 @@
+name: Bug report
+description: Something in the module or its submodules does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste Terraform state, private keys, KEKs, secret values or message payloads here.
+        Plan output and resource names are fine. A security problem goes to the private report
+        form, not a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Module version
+      description: The `ref` in your module `source`, or the commit you use.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: terraform
+    attributes:
+      label: Terraform and provider versions
+      description: The output of `terraform version` in your configuration.
+      placeholder: Terraform v1.14.2, hashicorp/aws v6.20.0, hashicorp/random v3.7.2
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server version
+      description: The `server_version` you set, and any per-node versions.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: Module
+      multiple: true
+      options:
+        - Root module (EC2 cluster)
+        - modules/pki
+        - modules/dns
+        - modules/security_groups
+        - modules/ec2_node
+        - modules/eks
+        - An example
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Say whether it failed at plan, at apply, at boot or at founding.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Module block
+      description: The module block as you call it, with secrets and ARNs you would rather not share replaced.
+      render: hcl
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terraform output and node logs
+      description: The error from plan or apply, or the node's journal (`journalctl -u ratchet`).
+      render: text

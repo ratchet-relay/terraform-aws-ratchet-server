@@ -1,0 +1,42 @@
+name: Feature or design request
+description: A new input, output, submodule or deployment path, or a change to how the module works.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A new submodule, a change to a name or secret layout the UI module shares, or a larger
+        design change is discussed here before any code (see CONTRIBUTING.md). A change to the
+        server itself starts in
+        [ratchet-server](https://github.com/ratchet-relay/ratchet-server/issues).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to deploy and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: The inputs or outputs you would like, as HCL if you can.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - EC2 nodes
+        - EKS
+        - Certificates, keys and Secrets Manager
+        - DNS and networking
+        - Upgrades and founding
+        - Examples and documentation
+        - Other
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

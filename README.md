@@ -210,3 +210,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | server\_versions | Server version of each node, by node name, as its release tag. |
 | zone\_id | Private hosted zone of the node names. |
 <!-- END_TF_DOCS -->
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
