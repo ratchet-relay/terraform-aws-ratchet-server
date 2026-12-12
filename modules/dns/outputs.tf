@@ -14,6 +14,6 @@ output "zone_name" {
 }
 
 output "fqdns" {
-  description = "Name of each node, <node name>.<zone_name>, by node name. Known at plan time: pass it to the pki module's nodes."
+  description = "Name of each node, `<node name>.<zone_name>`, by node name. Known at plan time: pass it to the pki module's nodes."
   value       = local.fqdns
 }

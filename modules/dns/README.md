@@ -30,19 +30,49 @@ Clients in another VPC need that VPC associated with the zone: add it to `vpc_id
 outside this module. Don't do both for the same VPC: the zone resource and a separate association
 then fight over it.
 
+<!-- BEGIN_TF_DOCS -->
+## Requirements
+
+| Name | Version |
+| ---- | ------- |
+| terraform | >= 1.11 |
+| aws | >= 6.0 |
+
+## Providers
+
+| Name | Version |
+| ---- | ------- |
+| aws | >= 6.0 |
+| terraform | n/a |
+
+## Resources
+
+| Name | Type |
+| ---- | ---- |
+| [aws_route53_record.node](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/route53_record) | resource |
+| [aws_route53_zone.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/route53_zone) | resource |
+| [terraform_data.zone_name_check](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
+| [aws_route53_zone.given](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/route53_zone) | data source |
+
 ## Inputs
 
-| Name | Default | Description |
-|------|---------|-------------|
-| `zone_name` | | Zone name, such as `mq.internal`, without a trailing dot. |
-| `create_zone` | `true` | Make the zone; `false` uses `zone_id`. |
-| `zone_id` | `null` | Existing private zone, when `create_zone` is `false`. |
-| `vpc_ids` | `[]` | VPCs of a zone made here. At least one. |
-| `node_names` | | Node names: 1 to 63 lowercase letters, digits or `-`. |
-| `records` | `{}` | Node name to IP addresses. Leave out nodes whose record another tool owns. |
-| `ttl` | `30` | TTL of the records, in seconds. |
-| `tags` | `{}` | Tags for the zone. |
+| Name | Description | Type | Default | Required |
+| ---- | ----------- | ---- | ------- | :------: |
+| node\_names | Names of the nodes. Each gets the name `<node name>.<zone_name>`, which is part of its identity: never rename a node that keeps its data. | `list(string)` | n/a | yes |
+| zone\_name | Name of the private hosted zone that holds the node names, for example mq.internal. Each node is `<node name>.<zone_name>`. | `string` | n/a | yes |
+| create\_zone | Make the private hosted zone. false uses the existing zone in zone\_id. | `bool` | `true` | no |
+| records | A records to make: node name to its IP addresses. Leave a node out when something else owns its record, for example external-dns on EKS. | `map(list(string))` | `{}` | no |
+| tags | Tags for the zone. | `map(string)` | `{}` | no |
+| ttl | TTL of the node records, in seconds. Short, so that a replaced instance is found again soon. | `number` | `30` | no |
+| vpc\_ids | VPCs to associate with a zone that this module makes. At least one when create\_zone is true. Clients in other VPCs need their VPC here, or an association of their own. | `list(string)` | `[]` | no |
+| zone\_id | ID of an existing private hosted zone named zone\_name, when create\_zone is false. | `string` | `null` | no |
 
 ## Outputs
 
-`zone_id`, `zone_arn`, `zone_name`, `fqdns` (by node name).
+| Name | Description |
+| ---- | ----------- |
+| fqdns | Name of each node, `<node name>.<zone_name>`, by node name. Known at plan time: pass it to the pki module's nodes. |
+| zone\_arn | ARN of the private hosted zone, for the IAM policy of external-dns. |
+| zone\_id | ID of the private hosted zone. |
+| zone\_name | Name of the private hosted zone. |
+<!-- END_TF_DOCS -->

@@ -1,0 +1,89 @@
+name: Integration
+
+# Layers 3 and 4: apply the modules against moto (a local AWS emulator) at the latest versions
+# and at the lowest versions the modules allow. They run in the merge queue, or by hand.
+#
+# On a pull request the matrix is skipped, and "integration result" passes: make only that job a
+# required check. A skipped matrix job reports under an unexpanded name, so it can never satisfy
+# a required check itself.
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_LATEST: 1.17.3
+
+jobs:
+  integration:
+    name: integration (${{ matrix.versions }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        versions: [latest, minimum]
+    services:
+      moto:
+        image: motoserver/moto:5.2.7
+        ports:
+          - 5055:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose the Terraform version
+        id: tf
+        env:
+          VERSIONS: ${{ matrix.versions }}
+        run: |
+          if [ "$VERSIONS" = minimum ]; then
+            v=$(python3 -I tests/integration/minimum_versions.py | sed -n 's/^terraform=//p')
+          else
+            v=$TERRAFORM_LATEST
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Terraform $v, providers: $VERSIONS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.tf.outputs.version }}
+          terraform_wrapper: false
+      - name: Wait for moto
+        run: |
+          for _ in $(seq 1 30); do
+            curl -sf -o /dev/null http://127.0.0.1:5055/moto-api/ && exit 0
+            sleep 1
+          done
+          echo "::error::moto did not start"
+          exit 1
+      - name: Run the integration tests
+        env:
+          PROVIDER_PINS: ${{ matrix.versions }}
+          MOTO_ENDPOINT: http://127.0.0.1:5055
+        run: tests/integration/run.sh
+
+  result:
+    name: integration result
+    if: always()
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pass when skipped on a pull request, else only on success
+        env:
+          RESULT: ${{ needs.integration.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "integration: $RESULT ($EVENT)"
+          if [ "$EVENT" = pull_request ] && [ "$RESULT" = skipped ]; then
+            exit 0
+          fi
+          [ "$RESULT" = success ]

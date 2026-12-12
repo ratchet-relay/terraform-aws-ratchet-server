@@ -1,0 +1,129 @@
+name: Checks
+
+# Static checks (layer 1) and plan-only terraform tests (layer 2): on every pull request and every
+# push. merge_group runs them in the merge queue too, which GitHub needs when they are required
+# checks. The integration tests run only in the merge queue: see integration.yml.
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - gh-readonly-queue/**
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_VERSION: 1.17.3
+  TFLINT_IMAGE: ghcr.io/terraform-linters/tflint:v0.66.0
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  TERRAFORM_DOCS_IMAGE: quay.io/terraform-docs/terraform-docs:0.25.1
+
+jobs:
+  fmt-validate:
+    name: fmt and validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+      - name: terraform validate, in every folder with .tf files
+        run: |
+          failed=0
+          while IFS= read -r d; do
+            echo "::group::$d"
+            if terraform -chdir="$d" init -backend=false -input=false -no-color > /dev/null &&
+              terraform -chdir="$d" validate -no-color; then
+              echo "::endgroup::"
+            else
+              echo "::endgroup::"
+              echo "::error::terraform validate failed in $d"
+              failed=1
+            fi
+          done < <(find . -name '*.tf' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
+          exit $failed
+
+  tflint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tflint, every module
+        run: |
+          docker run --rm -v "$PWD":/data -w /data --entrypoint sh "$TFLINT_IMAGE" \
+            -c 'tflint --init && tflint --recursive --config=/data/.tflint.hcl --format=compact'
+
+  trivy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: trivy config, high and critical
+        run: |
+          docker run --rm -v "$PWD":/src -w /src "$TRIVY_IMAGE" \
+            config --exit-code 1 --severity HIGH,CRITICAL .
+
+  docs:
+    name: terraform-docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A module opts in by putting the BEGIN_TF_DOCS and END_TF_DOCS markers in its README.
+      - name: READMEs match the code
+        run: |
+          failed=0
+          while IFS= read -r readme; do
+            d=$(dirname "$readme")
+            if ! docker run --rm -u "$(id -u)" -v "$PWD":/data -w /data "$TERRAFORM_DOCS_IMAGE" \
+              --config /data/.terraform-docs.yml --output-check "$d"; then
+              echo "::error file=$readme::out of date: run terraform-docs --config .terraform-docs.yml $d"
+              failed=1
+            fi
+          done < <(grep -l -r --include=README.md 'BEGIN_TF_DOCS' .)
+          exit $failed
+
+  unit-tests:
+    name: terraform test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: terraform test, in every module with tests
+        run: |
+          failed=0
+          while IFS= read -r d; do
+            echo "::group::$d"
+            if terraform -chdir="$d" init -backend=false -input=false -no-color > /dev/null &&
+              terraform -chdir="$d" test -no-color; then
+              echo "::endgroup::"
+            else
+              echo "::endgroup::"
+              echo "::error::terraform test failed in $d"
+              failed=1
+            fi
+          done < <(find modules -path '*/tests/*.tftest.hcl' | sed 's|/tests/[^/]*$||' | sort -u)
+          exit $failed

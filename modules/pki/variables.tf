@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Name of the cluster. Names the secrets (ratchet/<name>/...) and the KMS alias."
+  description = "Name of the cluster. Names the secrets (`ratchet/<name>/...`) and the KMS alias."
   type        = string
 
   validation {
@@ -9,7 +9,7 @@ variable "name" {
 }
 
 variable "trust_domain" {
-  description = "SPIFFE trust domain of the node certificates: spiffe://<trust_domain>/node/<host>:<port>."
+  description = "SPIFFE trust domain of the node certificates: `spiffe://<trust_domain>/node/<host>:<port>`."
   type        = string
 
   validation {

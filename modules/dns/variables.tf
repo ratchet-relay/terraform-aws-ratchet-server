@@ -1,5 +1,5 @@
 variable "zone_name" {
-  description = "Name of the private hosted zone that holds the node names, for example mq.internal. Each node is <node name>.<zone_name>."
+  description = "Name of the private hosted zone that holds the node names, for example mq.internal. Each node is `<node name>.<zone_name>`."
   type        = string
 
   validation {
@@ -38,7 +38,7 @@ variable "vpc_ids" {
 
 variable "node_names" {
   description = <<-EOT
-    Names of the nodes. Each gets the name <node name>.<zone_name>, which is part of its
+    Names of the nodes. Each gets the name `<node name>.<zone_name>`, which is part of its
     identity: never rename a node that keeps its data.
   EOT
   type        = list(string)

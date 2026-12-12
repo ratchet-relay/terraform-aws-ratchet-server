@@ -22,3 +22,6 @@ override.tf.json
 # Ignore CLI configuration files
 .terraformrc
 terraform.rc
+
+# Lock files: a reusable module does not pin its providers
+.terraform.lock.hcl

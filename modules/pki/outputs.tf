@@ -1,5 +1,5 @@
 output "secret_name_prefix" {
-  description = "Prefix of every secret of the cluster: ratchet/<name>."
+  description = "Prefix of every secret of the cluster: `ratchet/<name>`."
   value       = local.prefix
 }
 
@@ -9,7 +9,7 @@ output "kms_key_arn" {
 }
 
 output "node_ids" {
-  description = "SPIFFE ID of each node, spiffe://<trust_domain>/node/<host>:<port>, by node name."
+  description = "SPIFFE ID of each node, `spiffe://<trust_domain>/node/<host>:<port>`, by node name."
   value       = local.node_ids
 }
 
