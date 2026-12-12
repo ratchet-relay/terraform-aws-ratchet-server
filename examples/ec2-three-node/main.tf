@@ -4,7 +4,7 @@ provider "aws" {
   region = var.region
 }
 
-module "ratchet" {
+module "ratchet_server" {
   source = "../.."
 
   name         = "orders"
