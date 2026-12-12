@@ -159,7 +159,7 @@ run "monitor_client_adds_ratchet_health" {
   assert {
     condition = (strcontains(output.bootstrap, "/usr/local/bin/ratchet-health") &&
       strcontains(output.bootstrap, "'${var.monitor_secret_arns.key}'") &&
-    strcontains(output.bootstrap, "rr_health --host 127.0.0.1 --port 7443"))
+    strcontains(output.bootstrap, "rr_health --host=127.0.0.1 --port=7443 \\\n\t--cert=/etc/ratchet/monitor/cert.pem --key=/etc/ratchet/monitor/key.pem \\\n\t--ca=/etc/ratchet/tls/nodes-ca.pem \"$@\""))
     error_message = "A monitor client must add its cert, key and ratchet-health."
   }
 }
