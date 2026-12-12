@@ -10,8 +10,9 @@ the key back from Secrets Manager, ephemerally, so a certificate always matches 
 secret, even after an apply that stopped halfway. The state holds certificates, CSRs and secret
 ARNs, which are public.
 
-Needs Terraform 1.11 or newer. The identity that runs Terraform needs `secretsmanager:PutSecretValue`
-and `GetSecretValue` on these secrets, and `kms:Encrypt`/`Decrypt` on the key.
+Needs Terraform 1.11, the aws provider 6.0, tls 4.4 and random 3.9, or newer. The identity that
+runs Terraform needs `secretsmanager:PutSecretValue` and `GetSecretValue` on these secrets, and
+`kms:Encrypt`/`Decrypt` on the key.
 
 ## What it makes
 
@@ -41,15 +42,33 @@ certificates and to the clients in `node_readable_clients` (the monitor client f
 probe), plus `kms:Decrypt` through Secrets Manager only. Attach it to the EC2 instance role or the
 IRSA role.
 
-## CAs: made here or brought
+## CAs: a choice you make
 
-With `node_ca` and `client_ca` left `null`, the module makes both CAs. Their keys exist only in
-Secrets Manager. The client CA has `pathlen:1`, for `rr_certgen intermediate`.
+**Whoever can read the client CA key can make any client identity, the admin included, and the
+server cannot revoke a certificate yet. Whoever can read the node CA key can join the cluster as
+any node.** So `node_ca` and `client_ca` have no default: each one says where its CA comes from.
+
+### Made here: `{ generate = true }`, for tests and trials
+
+The module makes the CA. Its key is made ephemerally and kept only in Secrets Manager, never in
+the state. The client CA has `pathlen:1`, for `rr_certgen intermediate`.
+
+The secret of each CA key gets a resource policy that refuses `GetSecretValue`,
+`PutSecretValue` and `UpdateSecret` to every principal except the identity that runs Terraform
+and the ARNs in `ca_key_readers`, whatever their IAM policies allow. Add to `ca_key_readers`
+any other role that runs plan or apply for this module, or its plans fail. The policy does not
+stop an account admin from changing the policy itself, so nobody is locked out, but that change
+is a deliberate act that CloudTrail records.
 
 **Known gap:** the `tls` provider cannot write `pathlen:0` (it treats 0 as "no limit"), so a node
 CA made here has no path length limit, unlike the CA that `cmake --install` makes. Only the holder
-of the node CA key could use that to sign an intermediate. For production, bring a node CA made
-with `pathlen:0`:
+of the node CA key could use that to sign an intermediate.
+
+### Brought: `{ cert_pem, key_secret_arn }`
+
+Make the CA yourself and keep its key in a secret whose access you control. The module reads the
+key only to sign, during plan and apply. Give that secret a resource policy like the one above:
+the module does not manage a secret it did not make. A node CA made with `pathlen:0`:
 
 ```sh
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
@@ -68,6 +87,9 @@ node_ca = {
 
 The node CA and the client CA must be two different CAs: a node trusts only `peer_tls_ca` to vouch
 for a node.
+
+Either way, the CA key sits in AWS. A mode where the CA keys never reach AWS, with certificates
+signed offline, is planned.
 
 ## Renewal and rotation
 
@@ -99,6 +121,10 @@ module "pki" {
     monitor = "spiffe://example.org/rr/monitor"
   }
   node_readable_clients = ["monitor"]
+
+  # Tests and trials only: see "CAs: a choice you make".
+  node_ca   = { generate = true }
+  client_ca = { generate = true }
 }
 ```
 
@@ -112,7 +138,8 @@ module "pki" {
 | `port` | `7443` | Listener port, part of each node's identity. |
 | `clients` | `{}` | Map of client name to SPIFFE ID. `/node/` paths are refused. |
 | `node_readable_clients` | `[]` | Clients that every node may read, for its health probe. |
-| `node_ca`, `client_ca` | `null` | `{ cert_pem, key_secret_arn }` to bring a CA; `null` makes one. |
+| `node_ca`, `client_ca` | | `{ generate = true }` to make the CA here, or `{ cert_pem, key_secret_arn }` to bring one. |
+| `ca_key_readers` | `[]` | IAM role or user ARNs that may read a CA key made here, besides the identity that runs Terraform. |
 | `ca_validity_hours` | `87600` | Lifetime of a CA made here. |
 | `cert_validity_hours` | `8760` | Lifetime of node and client certificates. |
 | `cert_early_renewal_hours` | `720` | Renew this long before expiry. |
@@ -124,6 +151,6 @@ module "pki" {
 
 ## Outputs
 
-`secret_name_prefix`, `kms_key_arn`, `node_ids`, `node_ca_cert_pem`, `client_ca_cert_pem`,
+`secret_name_prefix`, `kms_key_arn`, `ca_key_readers`, `node_ids`, `node_ca_cert_pem`, `client_ca_cert_pem`,
 `ca_cert_secret_arns`, `node_secret_arns` (`{ cert, key, kek }` by node), `client_secret_arns`
 (`{ cert, key }` by client), `node_policy_json` (by node).

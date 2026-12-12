@@ -89,30 +89,58 @@ variable "node_readable_clients" {
 
 variable "node_ca" {
   description = <<-EOT
-    The CA that signs node certificates (peer_tls_ca). null makes one: its key is generated
-    ephemerally and kept only in Secrets Manager. To bring your own, give its PEM certificate and
-    the ARN of a secret whose string is its PEM private key. It should allow no intermediate CA
-    below it (pathlen:0).
+    The CA that signs node certificates (peer_tls_ca). There is no default: choose one.
+    { generate = true } makes the CA here, for tests and trials: its key lives in Secrets
+    Manager, and whoever can read it can join the cluster as any node.
+    { cert_pem, key_secret_arn } brings a CA: its PEM certificate, and the ARN of a secret that
+    holds its PEM private key. It should allow no intermediate CA below it (pathlen:0).
   EOT
   type = object({
-    cert_pem       = string
-    key_secret_arn = string
+    generate       = optional(bool, false)
+    cert_pem       = optional(string)
+    key_secret_arn = optional(string)
   })
-  default = null
+  nullable = false
+
+  validation {
+    condition     = var.node_ca.generate ? (var.node_ca.cert_pem == null && var.node_ca.key_secret_arn == null) : (var.node_ca.cert_pem != null && var.node_ca.key_secret_arn != null)
+    error_message = "node_ca needs either generate = true, or both cert_pem and key_secret_arn."
+  }
 }
 
 variable "client_ca" {
   description = <<-EOT
-    The CA that signs client certificates (tls_ca). null makes one, as for node_ca. To bring your
-    own, give its PEM certificate and the ARN of a secret that holds its PEM private key. It must
-    be another CA than node_ca, and should allow one intermediate (pathlen:1) for
-    rr_certgen intermediate.
+    The CA that signs client certificates (tls_ca). There is no default: choose one, as for
+    node_ca. { generate = true } makes the CA here, for tests and trials: whoever can read its
+    key can make any client identity, admin included. A brought CA must be another CA than
+    node_ca, and should allow one intermediate (pathlen:1) for rr_certgen intermediate.
   EOT
   type = object({
-    cert_pem       = string
-    key_secret_arn = string
+    generate       = optional(bool, false)
+    cert_pem       = optional(string)
+    key_secret_arn = optional(string)
   })
-  default = null
+  nullable = false
+
+  validation {
+    condition     = var.client_ca.generate ? (var.client_ca.cert_pem == null && var.client_ca.key_secret_arn == null) : (var.client_ca.cert_pem != null && var.client_ca.key_secret_arn != null)
+    error_message = "client_ca needs either generate = true, or both cert_pem and key_secret_arn."
+  }
+}
+
+variable "ca_key_readers" {
+  description = <<-EOT
+    IAM role or user ARNs that may read the key of a CA made here, besides the identity that runs
+    Terraform. The secret's resource policy refuses every other principal, whatever its IAM
+    policies allow. Give here any other role that runs plan or apply for this module.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.ca_key_readers : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+", a))])
+    error_message = "Each reader must be an IAM role or user ARN."
+  }
 }
 
 variable "ca_validity_hours" {

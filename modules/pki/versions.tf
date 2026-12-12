@@ -7,13 +7,15 @@ terraform {
       source  = "hashicorp/aws"
       version = ">= 6.0"
     }
+    # 3.9: ephemeral random_bytes.
     random = {
       source  = "hashicorp/random"
-      version = ">= 3.7"
+      version = ">= 3.9"
     }
+    # 4.4: private_key_pem_wo and ca_private_key_pem_wo.
     tls = {
       source  = "hashicorp/tls"
-      version = ">= 4.1"
+      version = ">= 4.4"
     }
   }
 }

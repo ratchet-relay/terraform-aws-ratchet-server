@@ -13,6 +13,11 @@ output "node_ids" {
   value       = local.node_ids
 }
 
+output "ca_key_readers" {
+  description = "Principals that may read the key of a CA made here; empty when both CAs were brought."
+  value       = local.ca_key_readers
+}
+
 output "node_ca_cert_pem" {
   description = "Certificate of the node CA (peer_tls_ca, and the --ca of clients)."
   value       = local.ca_cert_pem["nodes"]

@@ -17,8 +17,16 @@ locals {
 
   # The node CA allows no intermediate. The client CA allows one, for rr_certgen intermediate.
   cas = {
-    nodes   = { given = var.node_ca, cn = "rr node ca ${var.name}", pathlen = 0 }
-    clients = { given = var.client_ca, cn = "rr client ca ${var.name}", pathlen = 1 }
+    nodes = {
+      given   = var.node_ca.generate ? null : { cert_pem = var.node_ca.cert_pem, key_secret_arn = var.node_ca.key_secret_arn }
+      cn      = "rr node ca ${var.name}"
+      pathlen = 0
+    }
+    clients = {
+      given   = var.client_ca.generate ? null : { cert_pem = var.client_ca.cert_pem, key_secret_arn = var.client_ca.key_secret_arn }
+      cn      = "rr client ca ${var.name}"
+      pathlen = 1
+    }
   }
   generated_cas = { for k, ca in local.cas : k => ca if ca.given == null }
 
@@ -81,6 +89,59 @@ resource "aws_secretsmanager_secret" "ca_key" {
   kms_key_id              = local.kms_key_arn
   recovery_window_in_days = var.recovery_window_in_days
   tags                    = var.tags
+}
+
+# Only the identity that runs Terraform, and ca_key_readers, may read or replace a CA key made
+# here: whoever reads the client CA key can sign any client identity, admin included, and the
+# server cannot revoke a certificate. The policy denies; it grants nothing. It does not deny
+# changing the policy itself, so that an account admin cannot be locked out: such a change is
+# a deliberate act that CloudTrail records.
+data "aws_caller_identity" "current" {
+  count = length(local.generated_cas) > 0 ? 1 : 0
+}
+
+# The role behind an assumed-role session, which is what aws:PrincipalArn matches.
+data "aws_iam_session_context" "current" {
+  count = length(local.generated_cas) > 0 ? 1 : 0
+
+  arn = data.aws_caller_identity.current[0].arn
+}
+
+locals {
+  ca_key_readers = length(local.generated_cas) > 0 ? distinct(concat([data.aws_iam_session_context.current[0].issuer_arn], var.ca_key_readers)) : []
+}
+
+data "aws_iam_policy_document" "ca_key" {
+  for_each = local.generated_cas
+
+  statement {
+    sid    = "OnlyCaKeyReaders"
+    effect = "Deny"
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:UpdateSecret",
+    ]
+    resources = ["*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnNotLike"
+      variable = "aws:PrincipalArn"
+      values   = local.ca_key_readers
+    }
+  }
+}
+
+resource "aws_secretsmanager_secret_policy" "ca_key" {
+  for_each = local.generated_cas
+
+  secret_arn = aws_secretsmanager_secret.ca_key[each.key].arn
+  policy     = data.aws_iam_policy_document.ca_key[each.key].json
 }
 
 resource "aws_secretsmanager_secret_version" "ca_key" {
