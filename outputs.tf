@@ -74,6 +74,16 @@ output "secret_name_prefix" {
   value       = module.pki.secret_name_prefix
 }
 
+output "certificate_expiry" {
+  description = "End date of each certificate (RFC 3339), by its path under secret_name_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. See the README on renewal."
+  value       = module.pki.certificate_expiry
+}
+
+output "node_certificate_expiry" {
+  description = "Earliest end date (RFC 3339) of what each node needs, by node name: its own certificate, the node CA and the client CA. Alarm on it."
+  value       = module.pki.node_certificate_expiry
+}
+
 output "found_cluster" {
   description = "The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node."
   value = length(local.clustered) == 0 ? [] : concat(

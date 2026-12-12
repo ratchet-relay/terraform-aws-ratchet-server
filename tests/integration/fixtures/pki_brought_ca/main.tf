@@ -23,3 +23,11 @@ module "pki" {
   client_ca               = { generate = true }
   recovery_window_in_days = 0
 }
+
+output "certificate_expiry" {
+  value = module.pki.certificate_expiry
+}
+
+output "node_certificate_expiry" {
+  value = module.pki.node_certificate_expiry
+}

@@ -94,7 +94,11 @@ signed offline, is planned.
 ## Renewal and rotation
 
 - A certificate is renewed with the same key on the first apply within `cert_early_renewal_hours`
-  of its expiry. Nodes read it after `rr_ctl reload` (SIGHUP).
+  of its expiry, so run at least one apply in that window. A running node reads the new
+  certificate when its server restarts: at `v0.1.0-rc.1`, `rr_ctl reload` (SIGHUP) reloads the
+  TLS files only when their paths in `rr.conf` change (ratchet-server issue 118).
+- `certificate_expiry` gives each certificate's end date, and `node_certificate_expiry` the
+  earliest one that each node depends on, for an alarm. A CA is never renewed here.
 - Raising `key_version` makes new keys and certificates for every node and client. CA keys and
   KEKs do not change.
 - A node's certificate names its host and port. Changing a host in `nodes` makes a new
@@ -170,6 +174,7 @@ module "pki" {
 | [aws_iam_policy_document.node](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_session_context.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_session_context) | data source |
 | [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/region) | data source |
+| [tls_certificate.this](https://registry.terraform.io/providers/hashicorp/tls/latest/docs/data-sources/certificate) | data source |
 
 ## Inputs
 
@@ -182,7 +187,7 @@ module "pki" {
 | trust\_domain | SPIFFE trust domain of the node certificates: `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
 | ca\_key\_readers | IAM role or user ARNs that may read the key of a CA made here, besides the identity that runs Terraform. The secret's resource policy refuses every other principal, whatever its IAM policies allow. Give here any other role that runs plan or apply for this module. | `list(string)` | `[]` | no |
 | ca\_validity\_hours | Lifetime of a CA that this module makes. A new CA means new certificates for every node and client. | `number` | `87600` | no |
-| cert\_early\_renewal\_hours | Renew a certificate this long before it expires, on the next apply. The key stays the same. A node reads the new certificate after rr\_ctl reload. | `number` | `720` | no |
+| cert\_early\_renewal\_hours | Renew a certificate this long before it expires, on the next apply: run one apply in this window. The key stays the same. A running node reads the new certificate when its server restarts (see the README). | `number` | `720` | no |
 | cert\_validity\_hours | Lifetime of node and client certificates. | `number` | `8760` | no |
 | clients | Client certificates to issue: a map of name to SPIFFE ID, for example { monitor = "spiffe://example.org/rr/monitor", admin = "spiffe://example.org/rr/admin" }. The nodes read the clients named in node\_readable\_clients, for their health probe. A client gets its rights from an ACL rule, not from its certificate. | `map(string)` | `{}` | no |
 | create\_kms\_key | Make the KMS key that encrypts the secrets, with rotation on. false uses kms\_key\_arn. | `bool` | `true` | no |
@@ -199,10 +204,12 @@ module "pki" {
 | ---- | ----------- |
 | ca\_cert\_secret\_arns | Secrets that hold the CA certificates: { nodes, clients }. |
 | ca\_key\_readers | Principals that may read the key of a CA made here; empty when both CAs were brought. |
+| certificate\_expiry | End date of each certificate (RFC 3339), by its path under secret\_name\_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. The first apply within cert\_early\_renewal\_hours of a node or client certificate's end date renews it. A CA is never renewed here. |
 | client\_ca\_cert\_pem | Certificate of the client CA (tls\_ca). |
 | client\_secret\_arns | Secrets of each client, by client name: { cert, key }, both PEM. |
 | kms\_key\_arn | KMS key that encrypts the secrets. Readers need kms:Decrypt on it. |
 | node\_ca\_cert\_pem | Certificate of the node CA (peer\_tls\_ca, and the --ca of clients). |
+| node\_certificate\_expiry | Earliest end date (RFC 3339) of what each node needs, by node name: its own certificate, the node CA and the client CA. Alarm on it. |
 | node\_ids | SPIFFE ID of each node, `spiffe://<trust_domain>/node/<host>:<port>`, by node name. |
 | node\_policy\_json | IAM policy for each node, by node name: read its own secrets, the CA certificates and the probe clients. Attach it to the instance role or the IRSA role. |
 | node\_secret\_arns | Secrets of each node, by node name: { cert, key, kek }. cert and key are PEM; kek is 32 bytes in base64. |

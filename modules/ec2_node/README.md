@@ -26,9 +26,10 @@ The bootstrap, in the instance's user data, holds secret ARNs and never a secret
 
 `ratchet-fetch` also runs before every start of the service. After `pki` renews certificates,
 `systemctl restart ratchet` puts the new ones in place. It replaces files only when every secret
-was read, so a new certificate never meets an old key. If Secrets Manager can't be reached, the
-server starts with the files it has. The KEK is fetched only when it is missing: it never changes
-under the node's data.
+was read, so a new certificate never meets an old key. It replaces only the files whose content
+changed, and prints the path of each one, so a run that prints nothing changed nothing. If Secrets
+Manager can't be reached, the server starts with the files it has. The KEK is fetched only when it
+is missing: it never changes under the node's data.
 
 With `monitor_secret_arns`, the node also gets the monitor client's cert and key and a
 `ratchet-health` command. It runs `rr_health` in the container, and its exit code is 0 healthy,

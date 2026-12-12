@@ -125,6 +125,32 @@ check_leaf() {
 	grep -q "$eku" <<<"$(openssl x509 -in "$d/${name}_cert" -noout -ext extendedKeyUsage)" && ok "$name EKU has $eku" || fail "$name EKU lacks $eku"
 }
 
+# enddate FILE: the certificate's notAfter, in RFC 3339 UTC.
+enddate() {
+	python3 -I -c '
+import datetime, sys
+print(datetime.datetime.strptime(sys.argv[1], "%b %d %H:%M:%S %Y GMT").strftime("%Y-%m-%dT%H:%M:%SZ"))
+' "$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)"
+}
+
+# check_expiry DIR PREFIX NODE=CERT...: certificate_expiry gives each dumped certificate's notAfter,
+# and node_certificate_expiry gives each NODE the end date of CERT, the first it depends on.
+check_expiry() {
+	local d=$1 p=$2 all nodes k t bad=
+	shift 2
+	all=$(tf output -json certificate_expiry)
+	nodes=$(tf output -json node_certificate_expiry)
+	while read -r k t; do
+		[ "$(enddate "$d/$p${k//\//_}_cert")" = "$t" ] || bad="$bad $k=$t"
+	done < <(json_get "$all" '"\n".join(k + " " + v for k, v in sorted(c.items()))')
+	[ -z "$bad" ] && [ "$(json_get "$all" 'len(c)')" = "$(find "$d" -name "${p}*_cert" | wc -l | tr -d ' ')" ] &&
+		ok "certificate_expiry gives every certificate's end date, in UTC" || fail "certificate_expiry:$bad ($all)"
+	for n in "$@"; do
+		[ "$(json_get "$nodes" "c['${n%%=*}']")" = "$(json_get "$all" "c['${n#*=}']")" ] &&
+			ok "node_certificate_expiry of ${n%%=*} is the end of ${n#*=}" || fail "node_certificate_expiry: $nodes"
+	done
+}
+
 check_generated() {
 	local d=$1 p=$1/ratchet_gen_
 	# The tls provider cannot write pathlen:0, so the node CA has no limit (see modules/pki).
@@ -177,6 +203,7 @@ test_pki_generated() {
 	apply || return 1
 	dump ratchet/gen/ "$WORK/gen1" || return 1
 	check_generated "$WORK/gen1"
+	check_expiry "$WORK/gen1" ratchet_gen_ ratchet-0=node/ratchet-0 ratchet-1=node/ratchet-1
 	local readers
 	readers=$(tf output -json ca_key_readers | python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin)))')
 	# shellcheck disable=SC2086 # one ARN per word
@@ -187,6 +214,7 @@ test_pki_generated() {
 	apply -var key_version=2 || return 1
 	dump ratchet/gen/ "$WORK/gen2" || return 1
 	check_generated "$WORK/gen2"
+	check_expiry "$WORK/gen2" ratchet_gen_ ratchet-0=node/ratchet-0 ratchet-1=node/ratchet-1
 	local p=ratchet_gen_
 	for f in node_ratchet-0_key client_admin_key; do
 		cmp -s "$WORK/gen1/$p$f" "$WORK/gen2/$p$f" && fail "$f did not change with key_version" || ok "$f changed with key_version"
@@ -219,6 +247,8 @@ test_pki_brought_ca() {
 	check_leaf "$d/out" ratchet_byo_node_ratchet-0 "$d/ca.pem" \
 		"spiffe://example.org/node/ratchet-0.mq.internal:7443" "TLS Web Server Authentication"
 	cmp -s "$d/ca.pem" "$d/out/ratchet_byo_ca_nodes_cert" && ok "node CA cert secret holds the brought CA" || fail "node CA cert secret differs from the brought CA"
+	# The brought CA lasts 2 days, less than the node's certificate: it is what the node runs out of.
+	check_expiry "$d/out" ratchet_byo_ ratchet-0=ca/nodes
 	state_holds_no_keys "$d/out"/*_key "$d/out"/*_kek "$d/ca.key"
 	plan_is_clean "${vars[@]}"
 	destroy "${vars[@]}" || return 1
@@ -327,6 +357,8 @@ test_ec2_cluster() {
 		'module.cluster.module.security_groups.aws_vpc_security_group_ingress_rule.peers'
 
 	[ "$(json_get "$before" 'c["images"]["ratchet-0"]')" = ghcr.io/ratchet-relay/ratchet-server:v0.1.0 ] && ok "nodes run the release image of server_version" || fail "images: $before"
+	[ "$(json_get "$before" 'all(t == c["certificate_expiry"]["node/" + k] for k, t in c["node_certificate_expiry"].items()) and len(c["node_certificate_expiry"]) == 4')" = True ] &&
+		ok "node_certificate_expiry gives each node its certificate's end date" || fail "node_certificate_expiry: $before"
 
 	# A rolling upgrade: ratchet-0 first, then the cluster's version for the rest. Each step
 	# replaces only the instances whose version changed, and each keeps its address and its data.

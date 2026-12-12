@@ -94,6 +94,11 @@ run "standalone_node" {
     condition     = module.pki.ca_cert_secret_arns != null && length(module.pki.node_policy_json) == 1
     error_message = "pki must issue for the one node."
   }
+
+  assert {
+    condition     = toset(keys(output.node_certificate_expiry)) == toset(["solo"]) && length(output.certificate_expiry) == 5
+    error_message = "The expiry outputs must cover the node, both CAs and both clients."
+  }
 }
 
 run "three_clustered_and_a_replica" {

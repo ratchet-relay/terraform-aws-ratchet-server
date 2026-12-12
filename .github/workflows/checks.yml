@@ -57,13 +57,17 @@ jobs:
       # client. shellcheck comes with the runner.
       - name: shellcheck, the scripts and the rendered node bootstrap
         run: |
-          shellcheck tests/integration/run.sh
+          shellcheck tests/integration/run.sh modules/ec2_node/tests/ratchet_fetch.sh
           d=modules/ec2_node/tests/bootstrap
           for monitor in false true; do
             terraform -chdir="$d" apply -auto-approve -input=false -no-color -var monitor=$monitor > /dev/null
             terraform -chdir="$d" output -raw script > "$RUNNER_TEMP/bootstrap-$monitor.sh"
             shellcheck "$RUNNER_TEMP/bootstrap-$monitor.sh"
           done
+      # ratchet-fetch as the bootstrap installs it, in an Amazon Linux 2023 container: it replaces
+      # and prints only the files whose secret changed, never the KEK, and nothing on a failure.
+      - name: ratchet-fetch, in Amazon Linux 2023
+        run: modules/ec2_node/tests/ratchet_fetch.sh "$RUNNER_TEMP/bootstrap-true.sh"
 
   tflint:
     runs-on: ubuntu-latest

@@ -62,7 +62,8 @@ chmod 0700 "$DATA"
 
 # ratchet-fetch writes the node's certificates and keys from Secrets Manager. It runs before
 # every start of the server, so a restart picks up a renewed certificate; when Secrets Manager
-# cannot be reached, the server starts with the files it has. The KEK is fetched only when it is
+# cannot be reached, the server starts with the files it has. It replaces only the files whose
+# content changed, and prints the path of each, one per line. The KEK is fetched only when it is
 # missing: it never changes under the node's data.
 log "writing ratchet-fetch"
 cat >/usr/local/sbin/ratchet-fetch <<'FETCH'
@@ -120,8 +121,16 @@ if [ ! -s "$ETC/keys/kek.bin" ]; then
 		exit 1
 	fi
 fi
+same() {
+	[ -e "$2" ] && [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]
+}
 for f in "$${staged[@]}"; do
-	mv -f "$f.new" "$f"
+	if same "$f.new" "$f"; then
+		rm -f "$f.new"
+	else
+		mv -f "$f.new" "$f"
+		echo "$f"
+	fi
 done
 FETCH
 chmod 0700 /usr/local/sbin/ratchet-fetch
