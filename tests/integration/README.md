@@ -5,8 +5,8 @@ AWS APIs, and check what they made. No AWS account is needed.
 
 | Fixture | What it checks |
 |---------|----------------|
-| `pki_generated` | Both CAs made by the module: path lengths, every certificate verifies against its CA and matches its key, URI SANs and EKUs, 32-byte KEKs, no key or KEK in the state, a clean second plan. Then `key_version = 2`: node and client keys change, CA keys and KEKs stay. |
-| `pki_brought_ca` | A node CA made with openssl: no CA key secret is made, node certificates verify against it, a clean second plan. |
+| `pki_generated` | Both CAs made by the module: path lengths, every certificate verifies against its CA and matches its key, URI SANs and EKUs, 32-byte KEKs, no key or KEK in the state, end dates in `certificate_expiry` that match each certificate, a clean second plan. Then `key_version = 2`: node and client keys change, CA keys and KEKs stay. |
+| `pki_brought_ca` | A node CA made with openssl: no CA key secret is made, node certificates verify against it, the CA's earlier end date is the node's in `node_certificate_expiry`, a clean second plan. |
 | `wiring` | `dns` names → `pki` → stand-in instances → `dns` records, with no dependency cycle; a zone and a KMS key made in the same apply; an existing zone of another name is refused. |
 | `ec2_cluster` | The root module: three clustered nodes in three zones and a read replica. Endpoints, a fixed IP, the founding commands, `rr.conf` (and `rrd --check` on it when `rrd` is on the `PATH`), a clean second plan, and the image of `server_version`, and a rolling upgrade: one node's own version, then the cluster's, each replacing only its instances while every node keeps its IP and data volume. |
 

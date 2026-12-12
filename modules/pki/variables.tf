@@ -156,7 +156,7 @@ variable "cert_validity_hours" {
 }
 
 variable "cert_early_renewal_hours" {
-  description = "Renew a certificate this long before it expires, on the next apply. The key stays the same. A node reads the new certificate after rr_ctl reload."
+  description = "Renew a certificate this long before it expires, on the next apply: run one apply in this window. The key stays the same. A running node reads the new certificate when its server restarts (see the README)."
   type        = number
   default     = 720
 }

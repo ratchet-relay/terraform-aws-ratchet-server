@@ -80,5 +80,8 @@ output "cluster" {
     data_volume_ids = module.cluster.data_volume_ids
     found_cluster   = module.cluster.found_cluster
     rr_conf         = module.cluster.rr_conf
+
+    certificate_expiry      = module.cluster.certificate_expiry
+    node_certificate_expiry = module.cluster.node_certificate_expiry
   }
 }

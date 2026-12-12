@@ -17,3 +17,8 @@ output "client_secret_arns" {
   description = "Secrets of the admin and monitor clients' certs and keys."
   value       = module.ratchet_server.client_secret_arns
 }
+
+output "node_certificate_expiry" {
+  description = "When each node's certificates run out. Apply within 30 days of it, then restart the node: see the module README."
+  value       = module.ratchet_server.node_certificate_expiry
+}

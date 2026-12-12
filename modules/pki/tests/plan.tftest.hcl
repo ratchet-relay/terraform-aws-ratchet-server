@@ -90,6 +90,23 @@ run "secrets_follow_the_layout" {
   }
 }
 
+run "expiry_covers_every_certificate" {
+  # The dates are known only once the certificates are signed: the integration tests check them.
+  command = plan
+
+  assert {
+    condition = toset(keys(output.certificate_expiry)) == toset([
+      "ca/nodes", "ca/clients", "node/ratchet-0", "node/ratchet-1", "client/admin", "client/monitor",
+    ])
+    error_message = "certificate_expiry must name every certificate by its secret path."
+  }
+
+  assert {
+    condition     = toset(keys(output.node_certificate_expiry)) == toset(["ratchet-0", "ratchet-1"])
+    error_message = "node_certificate_expiry must name every node."
+  }
+}
+
 run "kek_and_keys_are_write_only" {
   command = plan
 

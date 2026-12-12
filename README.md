@@ -81,6 +81,20 @@ node the new version (`ratchet-0 = { subnet_id = ..., server_version = "0.2.0" }
 wait for `rr_cluster list-nodes` to show the node healthy. Repeat for each node, then set
 `server_version` and drop the per-node versions: that last apply changes nothing.
 
+**Certificate renewal.** Node and client certificates last a year, and a CA that the module makes
+lasts ten. Only an apply makes new certificates: the first apply within 30 days of a certificate's
+end date renews it, with the same key and without replacing an instance. So run an apply at least
+that often, for example from a weekly scheduled pipeline. A running node keeps its old certificate
+until its server restarts, because at `v0.1.0-rc.1` `rrd` reloads TLS files only when their
+paths change (ratchet-server issue 118). After an apply that renews certificates, and before the
+old ones end, restart one node at a time through Session Manager with
+`sudo systemctl restart ratchet`. The service fetches the new files before it starts. Wait for
+`rr_cluster list-nodes` to show the node healthy before the next one.
+
+`node_certificate_expiry` gives the earliest end date that each node depends on: its certificate,
+the node CA or the client CA. `certificate_expiry` gives every certificate's end date. Alarm on
+them. This module never renews a CA.
+
 ## Design rules
 
 - **A node's identity is its `host:port`.** The node id is a hash of the address in the node's
@@ -109,7 +123,7 @@ wait for `rr_cluster list-nodes` to show the node healthy. Repeat for each node,
 | Layer | What | When |
 |-------|------|------|
 | Static | `terraform fmt` and `validate`, tflint (with the AWS rules), trivy, terraform-docs up to date | every push and pull request (`checks.yml`) |
-| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap | every push and pull request (`checks.yml`) |
+| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap, and its `ratchet-fetch` run in an Amazon Linux 2023 container | every push and pull request (`checks.yml`) |
 | Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs, the state, and a whole EC2 cluster | merge queue, or by hand (`integration.yml`) |
 | Versions | the integration tests again, at the lowest Terraform and provider versions the modules allow | merge queue, or by hand (`integration.yml`) |
 
@@ -178,6 +192,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 
 | Name | Description |
 | ---- | ----------- |
+| certificate\_expiry | End date of each certificate (RFC 3339), by its path under secret\_name\_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. See the README on renewal. |
 | client\_ca\_cert\_pem | Certificate of the client CA. |
 | client\_secret\_arns | Secrets of each client's cert and key, by client name. |
 | data\_volume\_ids | EBS data volume of each node, by node name. It outlives the instance. |
@@ -186,6 +201,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | images | Server image of each node, by node name. |
 | instance\_ids | Instance of each node, by node name, for Session Manager. |
 | node\_ca\_cert\_pem | Certificate of the node CA: the --ca of clients. |
+| node\_certificate\_expiry | Earliest end date (RFC 3339) of what each node needs, by node name: its own certificate, the node CA and the client CA. Alarm on it. |
 | node\_ids | SPIFFE ID of each node, by node name. |
 | private\_ips | Private IP of each node, by node name. |
 | rr\_conf | The rr.conf of each node, by node name. |

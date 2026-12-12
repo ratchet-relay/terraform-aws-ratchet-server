@@ -361,3 +361,31 @@ data "aws_iam_policy_document" "node" {
     }
   }
 }
+
+# ---------------------------------------------------------------------------------------------
+# When the certificates expire, read from each certificate itself: the date that TLS checks, in
+# UTC. The tls resources' own validity_end_time is in the local time of whoever ran Terraform.
+
+data "tls_certificate" "this" {
+  for_each = merge(
+    { for k, pem in local.ca_cert_pem : "ca/${k}" => pem },
+    { for k, c in tls_locally_signed_cert.leaf : k => c.cert_pem },
+  )
+
+  content = each.value
+}
+
+locals {
+  certificate_expiry = { for k, c in data.tls_certificate.this : k => c.certificates[0].not_after }
+
+  # What a node needs to keep working: its own certificate, the node CA that its peers check it
+  # against, and the client CA that its clients are checked against. The earliest end date wins.
+  node_expiry_candidates = {
+    for k in keys(var.nodes) : k => [for c in ["node/${k}", "ca/nodes", "ca/clients"] : local.certificate_expiry[c]]
+  }
+  node_certificate_expiry = {
+    for k, ts in local.node_expiry_candidates : k => [
+      for t in ts : t if alltrue([for u in ts : timecmp(t, u) <= 0])
+    ][0]
+  }
+}

@@ -34,3 +34,11 @@ output "ca_key_readers" {
 output "node_ids" {
   value = module.pki.node_ids
 }
+
+output "certificate_expiry" {
+  value = module.pki.certificate_expiry
+}
+
+output "node_certificate_expiry" {
+  value = module.pki.node_certificate_expiry
+}

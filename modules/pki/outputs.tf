@@ -58,3 +58,13 @@ output "node_policy_json" {
   description = "IAM policy for each node, by node name: read its own secrets, the CA certificates and the probe clients. Attach it to the instance role or the IRSA role."
   value       = { for k, d in data.aws_iam_policy_document.node : k => d.json }
 }
+
+output "certificate_expiry" {
+  description = "End date of each certificate (RFC 3339), by its path under secret_name_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. The first apply within cert_early_renewal_hours of a node or client certificate's end date renews it. A CA is never renewed here."
+  value       = local.certificate_expiry
+}
+
+output "node_certificate_expiry" {
+  description = "Earliest end date (RFC 3339) of what each node needs, by node name: its own certificate, the node CA and the client CA. Alarm on it."
+  value       = local.node_certificate_expiry
+}
