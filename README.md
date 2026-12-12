@@ -26,7 +26,7 @@ AWS, on EC2 or on EKS.
 ## An EC2 cluster
 
 ```hcl
-module "ratchet" {
+module "ratchet_server" {
   source = "github.com/ratchet-relay/terraform-aws-ratchet-server"
 
   name         = "orders"
@@ -89,6 +89,13 @@ wait for `rr_cluster list-nodes` to show the node healthy. Repeat for each node,
 - **EC2 and EKS share one contract:** the node names, the secret layout of `modules/pki`, and the
   server image `ghcr.io/ratchet-relay/ratchet-server:v<server_version>` (UID 10001,
   `/etc/ratchet`, `/var/lib/ratchet`).
+- **The cluster name is a namespace shared with the UI module.** Everything here is named from
+  `ratchet` and the cluster `name`: secrets under `ratchet/<name>/` (`ca/`, `node/`, `client/`),
+  the KMS alias `alias/ratchet-<name>`, the security group `ratchet-<name>-node`, IAM roles and
+  instance profiles `ratchet-node-*`, and the tags `ratchet:cluster` and `ratchet:node`. The ratchet-ui module uses
+  the same cluster name with a `ui` segment in every name it makes (`ratchet/<name>/ui/`,
+  `ratchet-<name>-ui`, `ratchet:ui`), so nothing in this module may take a name with that
+  segment. Use the two side by side as `module "ratchet_server"` and `module "ratchet_ui"`.
 - **Founding the cluster is not done by Terraform.** `rr_cluster start-cluster` runs once, after
   every node is up and forming.
 
