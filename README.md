@@ -92,10 +92,15 @@ wait for `rr_cluster list-nodes` to show the node healthy. Repeat for each node,
 - **The cluster name is a namespace shared with the UI module.** Everything here is named from
   `ratchet` and the cluster `name`: secrets under `ratchet/<name>/` (`ca/`, `node/`, `client/`),
   the KMS alias `alias/ratchet-<name>`, the security group `ratchet-<name>-node`, IAM roles and
-  instance profiles `ratchet-node-*`, and the tags `ratchet:cluster` and `ratchet:node`. The ratchet-ui module uses
-  the same cluster name with a `ui` segment in every name it makes (`ratchet/<name>/ui/`,
-  `ratchet-<name>-ui`, `ratchet:ui`), so nothing in this module may take a name with that
-  segment. Use the two side by side as `module "ratchet_server"` and `module "ratchet_ui"`.
+  instance profiles `ratchet-node-*`, and the tags `ratchet:cluster` and `ratchet:node`. The
+  ratchet-ui module uses the same cluster name with a `ui` segment in every name it makes
+  (`ratchet/<name>/ui/`, `ratchet-<name>-ui`, `ratchet:ui`), so nothing in this module may take a
+  name with that segment.
+- **Hyphens in published names, underscores in Terraform code.** The repository and registry
+  name is `ratchet-server` (`terraform-aws-ratchet-server`, `ratchet-relay/ratchet-server/aws`),
+  as the registry's `terraform-<provider>-<name>` convention has it. A configuration labels the
+  module block with underscores, as HashiCorp's style guide and tflint's naming rule expect:
+  `module "ratchet_server"`, beside `module "ratchet_ui"`.
 - **Founding the cluster is not done by Terraform.** `rr_cluster start-cluster` runs once, after
   every node is up and forming.
 
