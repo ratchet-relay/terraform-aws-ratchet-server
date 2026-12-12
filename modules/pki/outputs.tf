@@ -1,0 +1,55 @@
+output "secret_name_prefix" {
+  description = "Prefix of every secret of the cluster: ratchet/<name>."
+  value       = local.prefix
+}
+
+output "kms_key_arn" {
+  description = "KMS key that encrypts the secrets. Readers need kms:Decrypt on it."
+  value       = local.kms_key_arn
+}
+
+output "node_ids" {
+  description = "SPIFFE ID of each node, spiffe://<trust_domain>/node/<host>:<port>, by node name."
+  value       = local.node_ids
+}
+
+output "node_ca_cert_pem" {
+  description = "Certificate of the node CA (peer_tls_ca, and the --ca of clients)."
+  value       = local.ca_cert_pem["nodes"]
+}
+
+output "client_ca_cert_pem" {
+  description = "Certificate of the client CA (tls_ca)."
+  value       = local.ca_cert_pem["clients"]
+}
+
+output "ca_cert_secret_arns" {
+  description = "Secrets that hold the CA certificates: { nodes, clients }."
+  value       = { for k in keys(local.cas) : k => aws_secretsmanager_secret.ca_cert[k].arn }
+}
+
+output "node_secret_arns" {
+  description = "Secrets of each node, by node name: { cert, key, kek }. cert and key are PEM; kek is 32 bytes in base64."
+  value = {
+    for k in keys(var.nodes) : k => {
+      cert = aws_secretsmanager_secret.leaf_cert["node/${k}"].arn
+      key  = aws_secretsmanager_secret.leaf_key["node/${k}"].arn
+      kek  = aws_secretsmanager_secret.kek[k].arn
+    }
+  }
+}
+
+output "client_secret_arns" {
+  description = "Secrets of each client, by client name: { cert, key }, both PEM."
+  value = {
+    for k in keys(var.clients) : k => {
+      cert = aws_secretsmanager_secret.leaf_cert["client/${k}"].arn
+      key  = aws_secretsmanager_secret.leaf_key["client/${k}"].arn
+    }
+  }
+}
+
+output "node_policy_json" {
+  description = "IAM policy for each node, by node name: read its own secrets, the CA certificates and the probe clients. Attach it to the instance role or the IRSA role."
+  value       = { for k, d in data.aws_iam_policy_document.node : k => d.json }
+}
