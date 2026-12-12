@@ -72,9 +72,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # tflint --init downloads the AWS plugin through the GitHub API. Without a token it shares
+      # the runner's anonymous rate limit, which other jobs on the same address can use up.
       - name: tflint, every module
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          docker run --rm -v "$PWD":/data -w /data --entrypoint sh "$TFLINT_IMAGE" \
+          docker run --rm -e GITHUB_TOKEN -v "$PWD":/data -w /data --entrypoint sh "$TFLINT_IMAGE" \
             -c 'tflint --init && tflint --recursive --config=/data/.tflint.hcl --format=compact'
 
   trivy:
