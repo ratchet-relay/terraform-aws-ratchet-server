@@ -6,7 +6,7 @@
 #
 #   MOTO_ENDPOINT   moto's address (default http://127.0.0.1:5055)
 #   PROVIDER_PINS   latest (default) or minimum: pin each provider to the lowest version that the
-#                   modules allow, with tests/integration/minimum_versions.py
+#                   modules of each fixture allow, with tests/integration/minimum_versions.py
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -63,7 +63,8 @@ start() {
 	FIXTURE=$FIXTURES/$1
 	echo "== $1 (providers: $PROVIDER_PINS)"
 	if [ "$PROVIDER_PINS" = minimum ]; then
-		python3 -I "$HERE/minimum_versions.py" --override >"$FIXTURE/versions_override.tf"
+		python3 -I "$HERE/minimum_versions.py" --override "$FIXTURE" >"$WORK/versions_override.tf" || return 1
+		mv "$WORK/versions_override.tf" "$FIXTURE/versions_override.tf"
 	fi
 	tf init -no-color >"$WORK/init.log" || {
 		cat "$WORK/init.log"

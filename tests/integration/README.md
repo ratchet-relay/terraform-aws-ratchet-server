@@ -31,9 +31,11 @@ interface attached, so `ec2_cluster` removes the interfaces from the state befor
 `MOTO_IAM_LOAD_MANAGED_POLICIES=true` gives moto the AWS managed policies, such as
 `AmazonSSMManagedInstanceCore`.
 
-`PROVIDER_PINS=minimum` pins each provider to the lowest version that `modules/*/versions.tf`
-allows (`minimum_versions.py` reads them). Run it with the Terraform version that
-`required_version` names, as CI does. It needs `terraform`, `openssl` and `python3`, with no
+`PROVIDER_PINS=minimum` pins each provider, in each fixture, to the lowest version that the
+modules the fixture uses allow: `minimum_versions.py FIXTURE` reads the fixture's own constraints
+and those of every local module it calls. So `pki_generated`, `pki_brought_ca` and `wiring` run
+at the aws minimum of `pki` and `dns`, and `ec2_cluster` at the root module's. Run it with the
+Terraform version that `required_version` names, as CI does. It needs `terraform`, `openssl` and `python3`, with no
 Python packages.
 
 ## Limits of moto
