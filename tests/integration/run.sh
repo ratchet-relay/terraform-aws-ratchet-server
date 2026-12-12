@@ -326,21 +326,23 @@ test_ec2_cluster() {
 	plan_changes_only -- \
 		'module.cluster.module.security_groups.aws_vpc_security_group_ingress_rule.peers'
 
-	# A rolling upgrade: ratchet-0 first, then the cluster's image for the rest. Each step replaces
-	# only the instances whose image changed, and each keeps its address and its data.
-	local v2=ghcr.io/ratchet-relay/ratchet-server:v0.1.1 mid
-	apply -var "ratchet_0_image=$v2" || return 1
+	[ "$(json_get "$before" 'c["images"]["ratchet-0"]')" = ghcr.io/ratchet-relay/ratchet-server:v0.1.0 ] && ok "nodes run the release image of server_version" || fail "images: $before"
+
+	# A rolling upgrade: ratchet-0 first, then the cluster's version for the rest. Each step
+	# replaces only the instances whose version changed, and each keeps its address and its data.
+	local v2=0.1.1 mid
+	apply -var "ratchet_0_version=$v2" || return 1
 	mid=$(tf output -json cluster)
-	replaced_only "$before" "$mid" ratchet-0 && ok "a node's own image replaces that node alone" || fail "after ratchet-0's image: $before => $mid"
-	apply -var "image=$v2" -var "ratchet_0_image=$v2" || return 1
+	replaced_only "$before" "$mid" ratchet-0 && ok "a node's own version replaces that node alone" || fail "after ratchet-0's version: $before => $mid"
+	apply -var "server_version=$v2" -var "ratchet_0_version=$v2" || return 1
 	after=$(tf output -json cluster)
-	replaced_only "$mid" "$after" ratchet-1 ratchet-2 replica-0 && ok "the cluster's image replaces the other nodes" || fail "after the cluster's image: $mid => $after"
-	apply -var "image=$v2" || return 1
-	replaced_only "$after" "$(tf output -json cluster)" && ok "dropping a node's image that equals the cluster's changes nothing" || fail "dropping ratchet-0's image replaced a node"
+	replaced_only "$mid" "$after" ratchet-1 ratchet-2 replica-0 && ok "the cluster's version replaces the other nodes" || fail "after the cluster's version: $mid => $after"
+	apply -var "server_version=$v2" || return 1
+	replaced_only "$after" "$(tf output -json cluster)" && ok "dropping a node's version that equals the cluster's changes nothing" || fail "dropping ratchet-0's version replaced a node"
 
 	# moto keeps a terminated instance's primary interface attached and refuses to detach it, so
 	# the interfaces cannot be destroyed: drop them from the state when that is the only error.
-	if ! tf destroy -auto-approve -no-color -var "image=$v2" >"$WORK/destroy.log" 2>&1; then
+	if ! tf destroy -auto-approve -no-color -var "server_version=$v2" >"$WORK/destroy.log" 2>&1; then
 		if [ "$(grep -c '^Error: ' "$WORK/destroy.log")" != "$(grep -c '^Error: detaching EC2 Network Interface' "$WORK/destroy.log")" ] ||
 			! grep -q 'device index 0 and networkCard index 0 cannot be detached' "$WORK/destroy.log"; then
 			cat "$WORK/destroy.log"
@@ -348,7 +350,7 @@ test_ec2_cluster() {
 		fi
 		tf state list | grep 'aws_network_interface\.this$' | while read -r a; do tf state rm "$a" >/dev/null; done
 	fi
-	destroy -var "image=$v2" || return 1
+	destroy -var "server_version=$v2" || return 1
 }
 
 command -v terraform >/dev/null || { echo "terraform not found" >&2; exit 2; }

@@ -18,9 +18,3 @@ variable "client_cidr_blocks" {
   description = "Networks of the clients."
   type        = list(string)
 }
-
-variable "image" {
-  description = "Server image."
-  type        = string
-  default     = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
-}

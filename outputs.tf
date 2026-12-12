@@ -9,6 +9,16 @@ output "endpoints" {
   value       = local.endpoint
 }
 
+output "server_versions" {
+  description = "Server version of each node, by node name, as its release tag."
+  value       = local.server_versions
+}
+
+output "images" {
+  description = "Server image of each node, by node name."
+  value       = local.images
+}
+
 output "node_ids" {
   description = "SPIFFE ID of each node, by node name."
   value       = module.pki.node_ids

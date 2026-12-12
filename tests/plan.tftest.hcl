@@ -43,11 +43,11 @@ override_data {
 }
 
 variables {
-  name         = "orders"
-  vpc_id       = "vpc-0123456789abcdef0"
-  zone_name    = "mq.internal"
-  trust_domain = "example.org"
-  image        = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+  name           = "orders"
+  vpc_id         = "vpc-0123456789abcdef0"
+  zone_name      = "mq.internal"
+  trust_domain   = "example.org"
+  server_version = "0.1.0"
   clients = {
     admin   = "spiffe://example.org/rr/admin"
     monitor = "spiffe://example.org/rr/monitor"
@@ -72,6 +72,11 @@ run "standalone_node" {
   assert {
     condition     = output.node_ids == { solo = "spiffe://example.org/node/solo.mq.internal:7443" }
     error_message = "The node's certificate is for its name in the zone."
+  }
+
+  assert {
+    condition     = output.images == { solo = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0" }
+    error_message = "The image is <image_repository>:v<server_version>."
   }
 
   assert {
@@ -158,7 +163,7 @@ run "three_clustered_and_a_replica" {
     nodes = {
       ratchet-0 = { subnet_id = "subnet-0aaaaaaaaaaaaaaaa" }
       ratchet-1 = { subnet_id = "subnet-0bbbbbbbbbbbbbbbb" }
-      ratchet-2 = { subnet_id = "subnet-0cccccccccccccccc", instance_type = "m7g.xlarge" }
+      ratchet-2 = { subnet_id = "subnet-0cccccccccccccccc", instance_type = "m7g.xlarge", server_version = "v0.2.0-rc.1" }
       replica-0 = { subnet_id = "subnet-0aaaaaaaaaaaaaaaa", role = "read_replica" }
     }
   }
@@ -175,6 +180,13 @@ run "three_clustered_and_a_replica" {
   assert {
     condition     = length(output.found_cluster) == 2 && startswith(output.found_cluster[1], "rr_cluster add-node --read-only --node=replica-0.mq.internal:7443 ")
     error_message = "Each read replica must be added with add-node --read-only."
+  }
+
+  assert {
+    condition = output.server_versions == {
+      ratchet-0 = "v0.1.0", ratchet-1 = "v0.1.0", ratchet-2 = "v0.2.0-rc.1", replica-0 = "v0.1.0"
+    }
+    error_message = "A node's own server_version overrides the cluster's, for a rolling upgrade."
   }
 
   assert {
@@ -239,4 +251,68 @@ run "refuses_an_admin_client_not_in_clients" {
   }
 
   expect_failures = [var.admin_client]
+}
+
+run "a_mirror_and_a_v_prefixed_version" {
+  command = plan
+
+  variables {
+    server_version   = "v0.1.0-rc.1"
+    image_repository = "123456789012.dkr.ecr.us-east-1.amazonaws.com/ghcr/ratchet-relay/ratchet-server"
+  }
+
+  assert {
+    condition     = output.images["solo"] == "123456789012.dkr.ecr.us-east-1.amazonaws.com/ghcr/ratchet-relay/ratchet-server:v0.1.0-rc.1"
+    error_message = "The image is the mirror's, with the version written once with its v."
+  }
+}
+
+run "refuses_latest" {
+  command = plan
+
+  variables {
+    server_version = "latest"
+  }
+
+  expect_failures = [var.server_version]
+}
+
+run "refuses_a_partial_version" {
+  command = plan
+
+  variables {
+    server_version = "0.1"
+  }
+
+  expect_failures = [var.server_version]
+}
+
+run "refuses_a_full_image_as_the_version" {
+  command = plan
+
+  variables {
+    server_version = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+  }
+
+  expect_failures = [var.server_version]
+}
+
+run "refuses_a_repository_with_a_tag" {
+  command = plan
+
+  variables {
+    image_repository = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+  }
+
+  expect_failures = [var.image_repository]
+}
+
+run "refuses_a_bad_node_version" {
+  command = plan
+
+  variables {
+    nodes = { solo = { subnet_id = "subnet-0aaaaaaaaaaaaaaaa", role = "standalone", server_version = "next" } }
+  }
+
+  expect_failures = [var.nodes]
 }

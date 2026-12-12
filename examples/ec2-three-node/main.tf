@@ -11,7 +11,8 @@ module "ratchet" {
   vpc_id       = var.vpc_id
   zone_name    = "ratchet.internal"
   trust_domain = "example.org"
-  image        = var.image
+  # Set here, not as a variable default: each release of this module moves it to the current server release.
+  server_version = "0.1.0-rc.1"
 
   nodes = {
     ratchet-0 = { subnet_id = var.subnet_ids[0] }

@@ -17,16 +17,21 @@ variable "nodes" {
     with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered
     nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private_ip
     fixes the node's address; by default it takes one from the subnet, and keeps it across
-    instance replacements either way. image overrides the cluster's image for one node, to roll
-    an upgrade one node at a time.
+    instance replacements either way. server_version overrides the cluster's version for one
+    node, to roll an upgrade one node at a time.
   EOT
   type = map(object({
-    subnet_id     = string
-    role          = optional(string, "clustered")
-    private_ip    = optional(string)
-    instance_type = optional(string)
-    image         = optional(string)
+    subnet_id      = string
+    role           = optional(string, "clustered")
+    private_ip     = optional(string)
+    instance_type  = optional(string)
+    server_version = optional(string)
   }))
+
+  validation {
+    condition     = alltrue([for n in values(var.nodes) : n.server_version == null || can(regex(local.version_pattern, coalesce(n.server_version, "-")))])
+    error_message = "A node's server_version must be a release version, such as 0.2.0 or v0.2.0-rc.1."
+  }
 
   validation {
     condition     = alltrue([for k, n in var.nodes : contains(["standalone", "clustered", "read_replica"], n.role)])
@@ -56,9 +61,29 @@ variable "port" {
   default     = 7443
 }
 
-variable "image" {
-  description = "Server image with a fixed version or digest, for example ghcr.io/ratchet-relay/ratchet-server:v0.1.0. A change replaces every instance that names no image of its own: see the README before an upgrade."
+variable "server_version" {
+  description = <<-EOT
+    Version of Ratchet Relay Server to run, such as 0.1.0 or v0.1.0-rc.1: a release tag, with or
+    without its v. Every node runs `<image_repository>:v<version>`. A change replaces every
+    instance that names no version of its own: see the README before an upgrade.
+  EOT
   type        = string
+
+  validation {
+    condition     = can(regex(local.version_pattern, var.server_version))
+    error_message = "server_version must be a release version, such as 0.1.0 or v0.1.0-rc.1."
+  }
+}
+
+variable "image_repository" {
+  description = "Where the nodes pull the server image from: the release repository, or a mirror of it such as an ECR pull-through cache. Its tags must be the release tags."
+  type        = string
+  default     = "ghcr.io/ratchet-relay/ratchet-server"
+
+  validation {
+    condition     = can(regex("^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$", var.image_repository))
+    error_message = "image_repository must be a registry and a repository, without a tag."
+  }
 }
 
 # ---------------------------------------------------------------------------------------------
