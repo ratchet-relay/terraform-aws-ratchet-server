@@ -20,11 +20,20 @@ export TF_IN_AUTOMATION=1
 export TF_INPUT=0
 export TF_VAR_endpoint=$MOTO_ENDPOINT
 
+# A run that stops before its end fails, whatever status the shell had: bash 3.2 can exit 0
+# after an unbound variable.
+FINISHED=0
 cleanup() {
+	local status=$?
+	if [ "$FINISHED" != 1 ] && [ "$status" = 0 ]; then
+		echo "Integration checks FAILED: the run stopped early." >&2
+		status=1
+	fi
 	for f in "$FIXTURES"/*/; do
 		rm -rf "$f.terraform" "$f.terraform.lock.hcl" "$f"terraform.tfstate* "${f}versions_override.tf"
 	done
 	rm -rf "$WORK"
+	exit "$status"
 }
 trap cleanup EXIT
 
@@ -236,17 +245,124 @@ test_wiring() {
 	destroy || return 1
 }
 
+# plan_changes_only FIXTURE-ARGS... -- ADDRESS...: the plan replaces and destroys nothing, and
+# updates only the resources named, which moto reports back wrong.
+plan_changes_only() {
+	local args=()
+	while [ "$1" != -- ]; do
+		args+=("$1")
+		shift
+	done
+	shift
+	tf plan -no-color ${args[@]+"${args[@]}"} >"$WORK/plan.log" 2>&1 || {
+		fail "plan failed:"
+		tail -20 "$WORK/plan.log"
+		return
+	}
+	local changed unexpected=
+	changed=$(sed -n 's/^  # \(.*\) will be updated in-place$/\1/p' "$WORK/plan.log")
+	while read -r a; do
+		[ -n "$a" ] || continue
+		grep -qxF -- "$a" <<<"$(printf '%s\n' "$@")" || unexpected="$unexpected $a"
+	done <<<"$changed"
+	if grep -qE 'must be replaced|will be destroyed|will be created' "$WORK/plan.log"; then
+		fail "second plan replaces, creates or destroys:"
+		grep -E '^  # ' "$WORK/plan.log" | head -20
+	elif [ -n "$unexpected" ]; then
+		fail "second plan updates$unexpected"
+	else
+		ok "second plan changes nothing but moto's known misreports"
+	fi
+}
+
+# json_get JSON PYTHON-EXPRESSION: print the expression of the parsed JSON, named c.
+json_get() {
+	python3 -I -c 'import json, sys; c = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2"
+}
+
+# replaced_only BEFORE AFTER NODE...: between two cluster outputs, the instances of exactly the
+# NODEs changed, and every node kept its IP and data volume.
+replaced_only() {
+	python3 -I -c '
+import json, sys
+b, a = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+want = set(sys.argv[3:])
+got = {k for k in b["instance_ids"] if b["instance_ids"][k] != a["instance_ids"][k]}
+kept = all(b[o][k] == a[o][k] for o in ("private_ips", "data_volume_ids") for k in b[o])
+sys.exit(0 if got == want and kept else 1)
+' "$@"
+}
+
+test_ec2_cluster() {
+	start ec2_cluster || return 1
+	apply || return 1
+	local before after
+	before=$(tf output -json cluster)
+
+	[ "$(json_get "$before" 'c["endpoints"]["ratchet-1"]')" = ratchet-1.mq.internal:7443 ] && ok "endpoints are the zone names" || fail "endpoints: $before"
+	[ "$(json_get "$before" 'c["private_ips"]["ratchet-1"]')" = 10.0.2.50 ] && ok "a fixed private IP is used" || fail "private_ips: $before"
+	local found
+	found=$(json_get "$before" '"\n".join(c["found_cluster"])')
+	grep -qxF 'rr_cluster start-cluster --node=ratchet-0.mq.internal:7443 --node=ratchet-1.mq.internal:7443 --node=ratchet-2.mq.internal:7443 --cert=ADMIN_CERT --key=ADMIN_KEY --ca=nodes-ca.pem' <<<"$found" &&
+		grep -q '^rr_cluster add-node --read-only --node=replica-0.mq.internal:7443 ' <<<"$found" &&
+		[ "$(wc -l <<<"$found" | tr -d ' ')" = 2 ] && ok "found_cluster: start-cluster with the clustered nodes, add-node for the replica" || fail "found_cluster: $found"
+
+	local conf missing=
+	conf=$(json_get "$before" 'c["rr_conf"]["replica-0"]')
+	for line in 'server_role = read_replica' 'zone = us-east-1a' 'listen_port = 7443' \
+		'tls_cert = /etc/ratchet/tls/server.pem' 'peer_tls_ca = /etc/ratchet/tls/nodes-ca.pem' \
+		'admin_principal = spiffe://example.org/admin' 'kek_path = /etc/ratchet/keys/kek.bin' \
+		'file_encryption_enabled = true' 'txlog_file_bytes = 512MB' 'file = stderr'; do
+		grep -qxF -- "$line" <<<"$conf" || missing="$missing; $line"
+	done
+	grep -qxF 'zone = us-east-1c' <<<"$(json_get "$before" 'c["rr_conf"]["ratchet-2"]')" || missing="$missing; ratchet-2 zone"
+	[ -z "$missing" ] && ok "rr.conf has the role, zone, TLS files, KEK and settings" || fail "rr.conf lacks${missing#;}"
+	if command -v rrd >/dev/null; then
+		mkdir -p "$WORK/conf/data"
+		json_get "$before" 'c["rr_conf"]["ratchet-0"]' >"$WORK/conf/rr.conf"
+		rrd --config "$WORK/conf/rr.conf" -D "$WORK/conf/data" --check >/dev/null 2>&1 && ok "rrd accepts the rr.conf" || fail "rrd --check: $(rrd --config "$WORK/conf/rr.conf" -D "$WORK/conf/data" --check 2>&1)"
+	fi
+
+	plan_changes_only -- \
+		'module.cluster.module.security_groups.aws_vpc_security_group_ingress_rule.peers'
+
+	# A rolling upgrade: ratchet-0 first, then the cluster's image for the rest. Each step replaces
+	# only the instances whose image changed, and each keeps its address and its data.
+	local v2=ghcr.io/ratchet-relay/ratchet-server:v0.1.1 mid
+	apply -var "ratchet_0_image=$v2" || return 1
+	mid=$(tf output -json cluster)
+	replaced_only "$before" "$mid" ratchet-0 && ok "a node's own image replaces that node alone" || fail "after ratchet-0's image: $before => $mid"
+	apply -var "image=$v2" -var "ratchet_0_image=$v2" || return 1
+	after=$(tf output -json cluster)
+	replaced_only "$mid" "$after" ratchet-1 ratchet-2 replica-0 && ok "the cluster's image replaces the other nodes" || fail "after the cluster's image: $mid => $after"
+	apply -var "image=$v2" || return 1
+	replaced_only "$after" "$(tf output -json cluster)" && ok "dropping a node's image that equals the cluster's changes nothing" || fail "dropping ratchet-0's image replaced a node"
+
+	# moto keeps a terminated instance's primary interface attached and refuses to detach it, so
+	# the interfaces cannot be destroyed: drop them from the state when that is the only error.
+	if ! tf destroy -auto-approve -no-color -var "image=$v2" >"$WORK/destroy.log" 2>&1; then
+		if [ "$(grep -c '^Error: ' "$WORK/destroy.log")" != "$(grep -c '^Error: detaching EC2 Network Interface' "$WORK/destroy.log")" ] ||
+			! grep -q 'device index 0 and networkCard index 0 cannot be detached' "$WORK/destroy.log"; then
+			cat "$WORK/destroy.log"
+			return 1
+		fi
+		tf state list | grep 'aws_network_interface\.this$' | while read -r a; do tf state rm "$a" >/dev/null; done
+	fi
+	destroy -var "image=$v2" || return 1
+}
+
 command -v terraform >/dev/null || { echo "terraform not found" >&2; exit 2; }
 command -v openssl >/dev/null || { echo "openssl not found" >&2; exit 2; }
 moto reset || { echo "moto does not answer at $MOTO_ENDPOINT" >&2; exit 2; }
 terraform version | head -1
 
-for t in test_pki_generated test_pki_brought_ca test_wiring; do
+for t in test_pki_generated test_pki_brought_ca test_wiring test_ec2_cluster; do
 	if ! "$t"; then
 		fail "$t stopped early"
 	fi
 done
 
+FINISHED=1
 if [ "$FAILED" = 0 ]; then
 	echo "All integration checks passed."
 else

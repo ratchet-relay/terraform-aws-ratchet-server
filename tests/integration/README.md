@@ -8,19 +8,28 @@ AWS APIs, and check what they made. No AWS account is needed.
 | `pki_generated` | Both CAs made by the module: path lengths, every certificate verifies against its CA and matches its key, URI SANs and EKUs, 32-byte KEKs, no key or KEK in the state, a clean second plan. Then `key_version = 2`: node and client keys change, CA keys and KEKs stay. |
 | `pki_brought_ca` | A node CA made with openssl: no CA key secret is made, node certificates verify against it, a clean second plan. |
 | `wiring` | `dns` names → `pki` → stand-in instances → `dns` records, with no dependency cycle; a zone and a KMS key made in the same apply; an existing zone of another name is refused. |
+| `ec2_cluster` | The root module: three clustered nodes in three zones and a read replica. Endpoints, a fixed IP, the founding commands, `rr.conf` (and `rrd --check` on it when `rrd` is on the `PATH`), a clean second plan, and a rolling upgrade: one node's own image, then the cluster's, each replacing only its instances while every node keeps its IP and data volume. |
 
 Each fixture is destroyed at the end, which tests the destroy path too.
 
 ## Run them
 
 ```sh
-docker run -d --rm --name moto -p 5055:5000 motoserver/moto:5.2.7
+docker run -d --rm --name moto -p 5055:5000 -e MOTO_IAM_LOAD_MANAGED_POLICIES=true \
+	motoserver/moto:5.2.7
 tests/integration/run.sh                          # the latest provider versions
 PROVIDER_PINS=minimum tests/integration/run.sh    # the lowest versions the modules allow
 docker stop moto
 ```
 
 Port 5055, not moto's 5000: on macOS, port 5000 belongs to the AirPlay receiver.
+
+moto misreports a few things, which the checks allow for and nothing more: it drops a private
+zone's VPC association, it returns a rule that references its own security group as
+`account/sg-...` without its description, and it keeps a terminated instance's primary network
+interface attached, so `ec2_cluster` removes the interfaces from the state before its destroy.
+`MOTO_IAM_LOAD_MANAGED_POLICIES=true` gives moto the AWS managed policies, such as
+`AmazonSSMManagedInstanceCore`.
 
 `PROVIDER_PINS=minimum` pins each provider to the lowest version that `modules/*/versions.tf`
 allows (`minimum_versions.py` reads them). Run it with the Terraform version that

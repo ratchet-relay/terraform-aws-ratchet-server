@@ -4,8 +4,8 @@ Terraform module for [Ratchet Relay Server](https://github.com/ratchet-relay/rat
 AWS, on EC2 or on EKS.
 
 > [!WARNING]
-> Work in progress, like the server itself: the `pki` and `dns` modules are written; the rest of
-> the layout below is still a stub.
+> Work in progress, like the server itself. The EC2 path is written but has not yet booted in a
+> real AWS account: that waits for the first published server image. EKS is still a stub.
 
 ## Layout
 
@@ -13,11 +13,65 @@ AWS, on EC2 or on EKS.
 |------|------------|-------|
 | `modules/pki` | CAs, node and client certificates, node KEKs, all in Secrets Manager; no key in the state | written |
 | `modules/dns` | Route53 private zone and the node names | written |
-| `modules/security_groups` | Port 7443 between nodes and from clients | stub |
-| `modules/ec2_node` | One node: instance, its own EBS data volume, IAM role, the server image under systemd | stub |
+| `modules/security_groups` | Port 7443 between nodes and from clients | written |
+| `modules/ec2_node` | One node: instance, its own network interface and EBS data volume, IAM role, the server image under systemd | written |
 | `modules/eks` | The AWS side of an EKS install (IRSA roles, storage class), and the Helm chart | stub |
-| root module | An EC2 cluster: `pki`, `dns`, `security_groups` and one `ec2_node` for each node | stub |
-| `examples/ec2-standalone`, `ec2-three-node`, `eks-three-node` | | stubs |
+| root module | An EC2 cluster: `pki`, `dns`, `security_groups` and one `ec2_node` for each node | written |
+| `examples/ec2-standalone`, `examples/ec2-three-node` | The root module, one node or three | written |
+| `examples/eks-three-node` | | stub |
+
+## An EC2 cluster
+
+```hcl
+module "ratchet" {
+  source = "github.com/ratchet-relay/terraform-aws-ratchet-server"
+
+  name         = "orders"
+  vpc_id       = module.vpc.vpc_id
+  zone_name    = "ratchet.internal"
+  trust_domain = "example.org"
+  image        = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+
+  nodes = {
+    ratchet-0 = { subnet_id = module.vpc.private_subnets[0] }
+    ratchet-1 = { subnet_id = module.vpc.private_subnets[1] }
+    ratchet-2 = { subnet_id = module.vpc.private_subnets[2] }
+  }
+
+  clients = {
+    admin   = "spiffe://example.org/ops/admin"
+    monitor = "spiffe://example.org/ops/monitor"
+  }
+  admin_client   = "admin"
+  monitor_client = "monitor"
+
+  node_ca            = { cert_pem = file("nodes-ca.pem"), key_secret_arn = var.nodes_ca_key_arn }
+  client_ca          = { cert_pem = file("clients-ca.pem"), key_secret_arn = var.clients_ca_key_arn }
+  client_cidr_blocks = [module.vpc.vpc_cidr_block]
+}
+```
+
+For a single node, give one node with `role = "standalone"`. A cluster has 3 to 16 clustered
+nodes, plus any read replicas (`role = "read_replica"`). Each node's subnet sets its zone in
+`rr.conf`, so spread the clustered nodes over availability zones.
+
+**Founding.** After the first apply, every node starts and waits to be founded. The `found_cluster`
+output gives the commands. Run them with the admin client's cert and key, from a host that can
+reach the nodes:
+
+```sh
+rr_cluster start-cluster --node=ratchet-0.ratchet.internal:7443 --node=... \
+  --cert=admin.pem --key=admin.key --ca=nodes-ca.pem
+```
+
+The admin client is `admin_principal`. It may create topics and set ACLs only while the cluster has
+no ACL rule, so give it a rule of its own before you add others.
+
+**Upgrades.** A new `image` replaces every instance in one apply. Each node keeps its address
+and data, but the whole cluster restarts at once. To roll an upgrade instead, give one node the
+new image (`ratchet-0 = { subnet_id = ..., image = "...:v0.2.0" }`), apply, and wait for
+`rr_cluster list-nodes` to show the node healthy. Repeat for each node, then set `image` and drop
+the per-node images: that last apply changes nothing.
 
 ## Design rules
 
@@ -35,8 +89,8 @@ AWS, on EC2 or on EKS.
 | Layer | What | When |
 |-------|------|------|
 | Static | `terraform fmt` and `validate`, tflint (with the AWS rules), trivy, terraform-docs up to date | every push and pull request (`checks.yml`) |
-| Unit | `terraform test`, plan only, in `modules/*/tests`: names, inputs that must be refused, no key through a stored attribute | every push and pull request (`checks.yml`) |
-| Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs and the state | merge queue, or by hand (`integration.yml`) |
+| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap | every push and pull request (`checks.yml`) |
+| Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs, the state, and a whole EC2 cluster | merge queue, or by hand (`integration.yml`) |
 | Versions | the integration tests again, at the lowest Terraform and provider versions the modules allow | merge queue, or by hand (`integration.yml`) |
 
 Planned: a nightly run in a real AWS account that applies `examples/ec2-standalone`, checks the
@@ -45,3 +99,75 @@ booted instance.
 
 A module's README opts in to terraform-docs with the `BEGIN_TF_DOCS` and `END_TF_DOCS` markers.
 To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
+
+<!-- BEGIN_TF_DOCS -->
+## Requirements
+
+| Name | Version |
+| ---- | ------- |
+| terraform | >= 1.11 |
+| aws | >= 6.10 |
+| random | >= 3.9 |
+| tls | >= 4.4 |
+
+## Modules
+
+| Name | Source | Version |
+| ---- | ------ | ------- |
+| dns | ./modules/dns | n/a |
+| node | ./modules/ec2_node | n/a |
+| pki | ./modules/pki | n/a |
+| security\_groups | ./modules/security_groups | n/a |
+
+## Inputs
+
+| Name | Description | Type | Default | Required |
+| ---- | ----------- | ---- | ------- | :------: |
+| client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| image | Server image with a fixed version or digest, for example ghcr.io/ratchet-relay/ratchet-server:v0.1.0. A change replaces every instance that names no image of its own: see the README before an upgrade. | `string` | n/a | yes |
+| name | Name of the cluster. It prefixes the secrets (`ratchet/<name>`), the KMS alias and the security group. | `string` | n/a | yes |
+| node\_ca | The CA of the node certificates: { generate = true }, or { cert\_pem, key\_secret\_arn } of your own. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. image overrides the cluster's image for one node, to roll an upgrade one node at a time. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) image = optional(string) }))``` | n/a | yes |
+| trust\_domain | SPIFFE trust domain of the cluster: node IDs are `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
+| vpc\_id | VPC of the nodes. The private hosted zone is associated with it. | `string` | n/a | yes |
+| zone\_name | Private hosted zone of the node names, for example ratchet.internal. | `string` | n/a | yes |
+| admin\_client | Name of a client in clients that may create topics and set ACLs while no ACL rule exists (admin\_principal), and that founds the cluster. null: none. | `string` | `null` | no |
+| ami\_id | AMI of the nodes, or null for the latest Amazon Linux 2023 of each instance's architecture. | `string` | `null` | no |
+| ca\_key\_readers | IAM roles and users, besides the caller, that may read a generated CA key. | `list(string)` | `[]` | no |
+| client\_cidr\_blocks | IPv4 CIDR blocks of the clients. Each client must reach every node. | `list(string)` | `[]` | no |
+| client\_security\_group\_ids | Security groups of the clients. | `list(string)` | `[]` | no |
+| clients | Client certificates to issue, by name: name => SPIFFE ID. The IDs need ACL rules on the cluster, except the admin client while no rule exists. | `map(string)` | `{}` | no |
+| create\_kms\_key | Create the KMS key of the secrets. false uses kms\_key\_arn. | `bool` | `true` | no |
+| create\_zone | Create the private hosted zone. false uses zone\_id. | `bool` | `true` | no |
+| data\_volume | The EBS data volume of each node: { size\_gib, type, iops, throughput, kms\_key\_arn }. See the ec2\_node module. | ```object({ size_gib = optional(number, 100) type = optional(string, "gp3") iops = optional(number, 3000) throughput = optional(number, 125) kms_key_arn = optional(string) })``` | `{}` | no |
+| egress\_cidr\_blocks | Where the nodes may connect: peers, ghcr.io and the AWS APIs. | `list(string)` | ```[ "0.0.0.0/0" ]``` | no |
+| enable\_ssm | Let the nodes use Session Manager: no SSH, and ratchet-health runs through SSM. | `bool` | `true` | no |
+| final\_snapshot | Take a snapshot of each data volume when it is destroyed. | `bool` | `true` | no |
+| instance\_type | Instance type of every node that names none. arm64 and x86\_64 both work. | `string` | `"m7g.large"` | no |
+| kms\_key\_arn | KMS key of the secrets, when create\_kms\_key is false. | `string` | `null` | no |
+| log\_level | Server log level: trace, debug, info, warn or error. | `string` | `"info"` | no |
+| monitor\_client | Name of a client in clients whose cert and key each node holds, for the ratchet-health command. It needs an ACL rule with monitor on "*". null: none. | `string` | `null` | no |
+| port | Port of every node (listen\_port). Peers and clients both use it. | `number` | `7443` | no |
+| recovery\_window\_in\_days | Recovery window of a deleted secret: 0, or 7 to 30. | `number` | `30` | no |
+| settings | More rr.conf settings for every node, by section. See the ec2\_node module. | `map(map(string))` | `{}` | no |
+| tags | Tags for every resource. | `map(string)` | `{}` | no |
+| zone\_id | Existing private hosted zone named zone\_name, when create\_zone is false. | `string` | `null` | no |
+
+## Outputs
+
+| Name | Description |
+| ---- | ----------- |
+| client\_ca\_cert\_pem | Certificate of the client CA. |
+| client\_secret\_arns | Secrets of each client's cert and key, by client name. |
+| data\_volume\_ids | EBS data volume of each node, by node name. It outlives the instance. |
+| endpoints | host:port of each node, by node name: what clients and peers dial. |
+| found\_cluster | The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node. |
+| instance\_ids | Instance of each node, by node name, for Session Manager. |
+| node\_ca\_cert\_pem | Certificate of the node CA: the --ca of clients. |
+| node\_ids | SPIFFE ID of each node, by node name. |
+| private\_ips | Private IP of each node, by node name. |
+| rr\_conf | The rr.conf of each node, by node name. |
+| secret\_name\_prefix | Prefix of every secret of the cluster. |
+| security\_group\_id | Security group of the nodes. |
+| zone\_id | Private hosted zone of the node names. |
+<!-- END_TF_DOCS -->

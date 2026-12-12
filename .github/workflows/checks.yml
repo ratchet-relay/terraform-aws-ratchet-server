@@ -53,6 +53,17 @@ jobs:
             fi
           done < <(find . -name '*.tf' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u)
           exit $failed
+      # The node bootstrap is a Terraform template: check it rendered, with and without a monitor
+      # client. shellcheck comes with the runner.
+      - name: shellcheck, the scripts and the rendered node bootstrap
+        run: |
+          shellcheck tests/integration/run.sh
+          d=modules/ec2_node/tests/bootstrap
+          for monitor in false true; do
+            terraform -chdir="$d" apply -auto-approve -input=false -no-color -var monitor=$monitor > /dev/null
+            terraform -chdir="$d" output -raw script > "$RUNNER_TEMP/bootstrap-$monitor.sh"
+            shellcheck "$RUNNER_TEMP/bootstrap-$monitor.sh"
+          done
 
   tflint:
     runs-on: ubuntu-latest
@@ -113,7 +124,7 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - name: terraform test, in every module with tests
+      - name: terraform test, in the root and every module with tests
         run: |
           failed=0
           while IFS= read -r d; do
@@ -126,5 +137,6 @@ jobs:
               echo "::error::terraform test failed in $d"
               failed=1
             fi
-          done < <(find modules -path '*/tests/*.tftest.hcl' | sed 's|/tests/[^/]*$||' | sort -u)
+          done < <(find . -path '*/.terraform' -prune -o -path '*/tests/*.tftest.hcl' -print |
+            sed 's|/tests/[^/]*$||' | sort -u)
           exit $failed
