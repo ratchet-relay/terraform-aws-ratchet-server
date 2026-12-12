@@ -1,0 +1,77 @@
+locals {
+  clustered     = sort([for k, n in var.nodes : k if n.role == "clustered"])
+  read_replicas = sort([for k, n in var.nodes : k if n.role == "read_replica"])
+  endpoint      = { for k in keys(var.nodes) : k => "${module.dns.fqdns[k]}:${var.port}" }
+}
+
+output "endpoints" {
+  description = "host:port of each node, by node name: what clients and peers dial."
+  value       = local.endpoint
+}
+
+output "node_ids" {
+  description = "SPIFFE ID of each node, by node name."
+  value       = module.pki.node_ids
+}
+
+output "private_ips" {
+  description = "Private IP of each node, by node name."
+  value       = { for k, n in module.node : k => n.private_ip }
+}
+
+output "instance_ids" {
+  description = "Instance of each node, by node name, for Session Manager."
+  value       = { for k, n in module.node : k => n.instance_id }
+}
+
+output "data_volume_ids" {
+  description = "EBS data volume of each node, by node name. It outlives the instance."
+  value       = { for k, n in module.node : k => n.data_volume_id }
+}
+
+output "rr_conf" {
+  description = "The rr.conf of each node, by node name."
+  value       = { for k, n in module.node : k => n.rr_conf }
+}
+
+output "security_group_id" {
+  description = "Security group of the nodes."
+  value       = module.security_groups.security_group_id
+}
+
+output "zone_id" {
+  description = "Private hosted zone of the node names."
+  value       = module.dns.zone_id
+}
+
+output "node_ca_cert_pem" {
+  description = "Certificate of the node CA: the --ca of clients."
+  value       = module.pki.node_ca_cert_pem
+}
+
+output "client_ca_cert_pem" {
+  description = "Certificate of the client CA."
+  value       = module.pki.client_ca_cert_pem
+}
+
+output "client_secret_arns" {
+  description = "Secrets of each client's cert and key, by client name."
+  value       = module.pki.client_secret_arns
+}
+
+output "secret_name_prefix" {
+  description = "Prefix of every secret of the cluster."
+  value       = module.pki.secret_name_prefix
+}
+
+output "found_cluster" {
+  description = "The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node."
+  value = length(local.clustered) == 0 ? [] : concat(
+    [join(" ", concat(
+      ["rr_cluster start-cluster"],
+      [for k in local.clustered : "--node=${local.endpoint[k]}"],
+      ["--cert=ADMIN_CERT --key=ADMIN_KEY --ca=nodes-ca.pem"],
+    ))],
+    [for k in local.read_replicas : "rr_cluster add-node --read-only --node=${local.endpoint[k]} --host=${module.dns.fqdns[local.clustered[0]]} --port=${var.port} --cert=ADMIN_CERT --key=ADMIN_KEY --ca=nodes-ca.pem"],
+  )
+}

@@ -1,0 +1,35 @@
+# Renders the bootstrap with sample values, for shellcheck in CI:
+#   terraform -chdir=modules/ec2_node/tests/bootstrap apply -auto-approve -var monitor=true
+#   terraform -chdir=modules/ec2_node/tests/bootstrap output -raw script | shellcheck -
+
+terraform {
+  required_version = ">= 1.11"
+}
+
+variable "monitor" {
+  description = "Render with a monitor client, which adds ratchet-health."
+  type        = bool
+  default     = false
+}
+
+locals {
+  arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ratchet/test"
+}
+
+output "script" {
+  description = "The rendered bootstrap."
+  value = templatefile("${path.module}/../../bootstrap.sh.tftpl", {
+    region          = "us-east-1"
+    image           = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+    volume_serial   = "vol0123456789abcdef0"
+    node_cert       = "${local.arn}/node/cert-AAAAAA"
+    node_key        = "${local.arn}/node/key-BBBBBB"
+    kek             = "${local.arn}/node/kek-CCCCCC"
+    nodes_ca_cert   = "${local.arn}/ca/nodes/cert-DDDDDD"
+    clients_ca_cert = "${local.arn}/ca/clients/cert-EEEEEE"
+    monitor_cert    = var.monitor ? "${local.arn}/client/monitor/cert-FFFFFF" : ""
+    monitor_key     = var.monitor ? "${local.arn}/client/monitor/key-GGGGGG" : ""
+    port            = 7443
+    rr_conf         = "[server]\nserver_role = clustered"
+  })
+}

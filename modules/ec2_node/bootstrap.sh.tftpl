@@ -1,0 +1,179 @@
+#!/bin/bash
+# Bootstrap of a Ratchet Relay node, rendered by modules/ec2_node into the instance's user data.
+# It runs once, on the first boot of an instance. A change to it replaces the instance; the node
+# keeps its address (its network interface) and its data (its EBS volume), which live outside it.
+set -euo pipefail
+
+IMAGE='${image}'
+VOLUME_SERIAL='${volume_serial}'
+RR_UID=10001
+DATA=/var/lib/ratchet
+ETC=/etc/ratchet
+
+log() { echo "ratchet-bootstrap: $*"; }
+
+# retry CMD...: an instance profile and a new IAM policy take a while to work.
+retry() {
+	local n=0
+	until "$@"; do
+		n=$((n + 1))
+		if [ "$n" -ge 30 ]; then
+			return 1
+		fi
+		sleep 10
+	done
+}
+
+log "installing docker"
+retry dnf install -y docker
+systemctl enable --now docker
+
+# The data volume is attached after the instance starts. On Nitro it is an NVMe device whose
+# serial is the volume id without its dash; on the older Xen types it is /dev/xvdf.
+log "waiting for the data volume"
+dev=
+for _ in $(seq 1 120); do
+	for d in "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$VOLUME_SERIAL" /dev/xvdf; do
+		if [ -b "$d" ]; then
+			dev=$(readlink -f "$d")
+			break 2
+		fi
+	done
+	sleep 5
+done
+if [ -z "$dev" ]; then
+	log "the data volume $VOLUME_SERIAL never appeared"
+	exit 1
+fi
+# A new volume has no file system. mkfs.xfs without -f refuses to overwrite one, so a volume
+# that holds data is never formatted, even if blkid fails for another reason.
+if ! blkid "$dev" >/dev/null 2>&1; then
+	log "formatting the new data volume"
+	mkfs.xfs -L ratchet-data "$dev"
+fi
+uuid=$(blkid -s UUID -o value "$dev")
+mkdir -p "$DATA"
+if ! grep -q "UUID=$uuid" /etc/fstab; then
+	echo "UUID=$uuid $DATA xfs defaults,nofail,noatime 0 2" >>/etc/fstab
+fi
+mountpoint -q "$DATA" || mount "$DATA"
+chown "$RR_UID:$RR_UID" "$DATA"
+chmod 0700 "$DATA"
+
+# ratchet-fetch writes the node's certificates and keys from Secrets Manager. It runs before
+# every start of the server, so a restart picks up a renewed certificate; when Secrets Manager
+# cannot be reached, the server starts with the files it has. The KEK is fetched only when it is
+# missing: it never changes under the node's data.
+log "writing ratchet-fetch"
+cat >/usr/local/sbin/ratchet-fetch <<'FETCH'
+#!/bin/bash
+set -euo pipefail
+umask 077
+RR_UID=10001
+ETC=/etc/ratchet
+
+secret() {
+	aws secretsmanager get-secret-value --region '${region}' --secret-id "$1" \
+		--query SecretString --output text
+}
+
+# fetch ARN FILE MODE [base64]: stage the secret for FILE, owned by the server's user. Nothing
+# replaces a file until every secret is staged, so a certificate never meets the wrong key.
+staged=()
+cleanup() {
+	local f
+	for f in "$${staged[@]}"; do
+		rm -f "$f.new"
+	done
+}
+trap cleanup EXIT
+fetch() {
+	staged+=("$2")
+	if [ "$${4:-}" = base64 ]; then
+		secret "$1" | base64 -d >"$2.new"
+	else
+		secret "$1" >"$2.new"
+	fi
+	if [ ! -s "$2.new" ]; then
+		echo "ratchet-fetch: $1 is empty" >&2
+		exit 1
+	fi
+	chown "$RR_UID:$RR_UID" "$2.new"
+	chmod "$3" "$2.new"
+}
+
+install -d -m 0755 "$ETC"
+install -d -m 0700 -o "$RR_UID" -g "$RR_UID" "$ETC/tls" "$ETC/keys"
+fetch '${node_cert}' "$ETC/tls/server.pem" 0644
+fetch '${node_key}' "$ETC/tls/server.key" 0600
+fetch '${nodes_ca_cert}' "$ETC/tls/nodes-ca.pem" 0644
+fetch '${clients_ca_cert}' "$ETC/tls/clients-ca.pem" 0644
+%{ if monitor_cert != "" ~}
+install -d -m 0700 -o "$RR_UID" -g "$RR_UID" "$ETC/monitor"
+fetch '${monitor_cert}' "$ETC/monitor/cert.pem" 0644
+fetch '${monitor_key}' "$ETC/monitor/key.pem" 0600
+%{ endif ~}
+if [ ! -s "$ETC/keys/kek.bin" ]; then
+	fetch '${kek}' "$ETC/keys/kek.bin" 0600 base64
+	if [ "$(stat -c %s "$ETC/keys/kek.bin.new")" != 32 ]; then
+		echo "ratchet-fetch: the KEK is not 32 bytes" >&2
+		exit 1
+	fi
+fi
+for f in "$${staged[@]}"; do
+	mv -f "$f.new" "$f"
+done
+FETCH
+chmod 0700 /usr/local/sbin/ratchet-fetch
+
+# The instance profile and a new IAM policy take a while to work: the first fetch retries.
+log "writing the certificates, keys and KEK"
+retry /usr/local/sbin/ratchet-fetch
+%{ if monitor_cert != "" ~}
+
+# ratchet-health: the node's health, as rr_health reports it (exit 0 ok, 1 degraded, 2 unhealthy).
+# The monitor client needs an ACL rule with monitor on "*".
+cat >/usr/local/bin/ratchet-health <<'HEALTH'
+#!/bin/bash
+exec docker exec ratchet rr_health --host 127.0.0.1 --port ${port} \
+	--cert /etc/ratchet/monitor/cert.pem --key /etc/ratchet/monitor/key.pem \
+	--ca /etc/ratchet/tls/nodes-ca.pem "$@"
+HEALTH
+chmod 0755 /usr/local/bin/ratchet-health
+%{ endif ~}
+
+log "writing rr.conf"
+cat >"$ETC/rr.conf" <<'RRCONF'
+${rr_conf}
+RRCONF
+chmod 0644 "$ETC/rr.conf"
+
+# The image runs rrd with its default arguments (--config /etc/ratchet/rr.conf -D
+# /var/lib/ratchet): pass none, or both. Host networking: the node listens on the instance's
+# address. A stop gives rrd time to shut down in steps.
+log "starting the server"
+cat >/etc/systemd/system/ratchet.service <<UNIT
+[Unit]
+Description=Ratchet Relay node
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=$DATA
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=0
+TimeoutStopSec=150
+ExecStartPre=-/usr/bin/docker rm -f ratchet
+ExecStartPre=-/usr/local/sbin/ratchet-fetch
+ExecStartPre=/bin/sh -c 'docker image inspect $IMAGE >/dev/null 2>&1 || docker pull $IMAGE'
+ExecStart=/usr/bin/docker run --rm --name ratchet --network host --ulimit nofile=65536:65536 --log-driver journald --log-opt tag=ratchet -v $ETC:$ETC:ro -v $DATA:$DATA $IMAGE
+ExecStop=/usr/bin/docker stop --time 120 ratchet
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now ratchet.service
+log "done: journalctl -u ratchet shows the server log; systemctl restart ratchet picks up renewed certificates"
