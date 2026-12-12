@@ -128,29 +128,83 @@ module "pki" {
 }
 ```
 
+<!-- BEGIN_TF_DOCS -->
+## Requirements
+
+| Name | Version |
+| ---- | ------- |
+| terraform | >= 1.11 |
+| aws | >= 6.0 |
+| random | >= 3.9 |
+| tls | >= 4.4 |
+
+## Providers
+
+| Name | Version |
+| ---- | ------- |
+| aws | >= 6.0 |
+| tls | >= 4.4 |
+
+## Resources
+
+| Name | Type |
+| ---- | ---- |
+| [aws_kms_alias.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_alias) | resource |
+| [aws_kms_key.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key) | resource |
+| [aws_secretsmanager_secret.ca_cert](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
+| [aws_secretsmanager_secret.ca_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
+| [aws_secretsmanager_secret.kek](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
+| [aws_secretsmanager_secret.leaf_cert](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
+| [aws_secretsmanager_secret.leaf_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
+| [aws_secretsmanager_secret_policy.ca_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_policy) | resource |
+| [aws_secretsmanager_secret_version.ca_cert](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_version) | resource |
+| [aws_secretsmanager_secret_version.ca_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_version) | resource |
+| [aws_secretsmanager_secret_version.kek](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_version) | resource |
+| [aws_secretsmanager_secret_version.leaf_cert](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_version) | resource |
+| [aws_secretsmanager_secret_version.leaf_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_version) | resource |
+| [tls_cert_request.leaf](https://registry.terraform.io/providers/hashicorp/tls/latest/docs/resources/cert_request) | resource |
+| [tls_locally_signed_cert.leaf](https://registry.terraform.io/providers/hashicorp/tls/latest/docs/resources/locally_signed_cert) | resource |
+| [tls_self_signed_cert.ca](https://registry.terraform.io/providers/hashicorp/tls/latest/docs/resources/self_signed_cert) | resource |
+| [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
+| [aws_iam_policy_document.ca_key](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
+| [aws_iam_policy_document.node](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
+| [aws_iam_session_context.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_session_context) | data source |
+| [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/region) | data source |
+
 ## Inputs
 
-| Name | Default | Description |
-|------|---------|-------------|
-| `name` | | Cluster name: `ratchet/<name>/` and `alias/ratchet-<name>`. |
-| `trust_domain` | | SPIFFE trust domain of the node certificates. |
-| `nodes` | | Map of node name to the host that peers and clients dial. |
-| `port` | `7443` | Listener port, part of each node's identity. |
-| `clients` | `{}` | Map of client name to SPIFFE ID. `/node/` paths are refused. |
-| `node_readable_clients` | `[]` | Clients that every node may read, for its health probe. |
-| `node_ca`, `client_ca` | | `{ generate = true }` to make the CA here, or `{ cert_pem, key_secret_arn }` to bring one. |
-| `ca_key_readers` | `[]` | IAM role or user ARNs that may read a CA key made here, besides the identity that runs Terraform. |
-| `ca_validity_hours` | `87600` | Lifetime of a CA made here. |
-| `cert_validity_hours` | `8760` | Lifetime of node and client certificates. |
-| `cert_early_renewal_hours` | `720` | Renew this long before expiry. |
-| `key_version` | `1` | Raise to replace every node and client key. |
-| `create_kms_key` | `true` | Make the KMS key; `false` uses `kms_key_arn`. |
-| `kms_key_arn` | `null` | KMS key when `create_kms_key` is `false`. |
-| `recovery_window_in_days` | `30` | 0, or 7 to 30. |
-| `tags` | `{}` | Tags for every resource. |
+| Name | Description | Type | Default | Required |
+| ---- | ----------- | ---- | ------- | :------: |
+| client\_ca | The CA that signs client certificates (tls\_ca). There is no default: choose one, as for node\_ca. { generate = true } makes the CA here, for tests and trials: whoever can read its key can make any client identity, admin included. A brought CA must be another CA than node\_ca, and should allow one intermediate (pathlen:1) for rr\_certgen intermediate. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| name | Name of the cluster. Names the secrets (`ratchet/<name>/...`) and the KMS alias. | `string` | n/a | yes |
+| node\_ca | The CA that signs node certificates (peer\_tls\_ca). There is no default: choose one. { generate = true } makes the CA here, for tests and trials: its key lives in Secrets Manager, and whoever can read it can join the cluster as any node. { cert\_pem, key\_secret\_arn } brings a CA: its PEM certificate, and the ARN of a secret that holds its PEM private key. It should allow no intermediate CA below it (pathlen:0). | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| nodes | Nodes to issue a certificate and a KEK for: a map of node name to the host that peers and clients dial. The host and port are the node's identity: the node id is a hash of host:port, so a host must never change while the node keeps its data. Usually the FQDNs from the dns module. | `map(string)` | n/a | yes |
+| trust\_domain | SPIFFE trust domain of the node certificates: `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
+| ca\_key\_readers | IAM role or user ARNs that may read the key of a CA made here, besides the identity that runs Terraform. The secret's resource policy refuses every other principal, whatever its IAM policies allow. Give here any other role that runs plan or apply for this module. | `list(string)` | `[]` | no |
+| ca\_validity\_hours | Lifetime of a CA that this module makes. A new CA means new certificates for every node and client. | `number` | `87600` | no |
+| cert\_early\_renewal\_hours | Renew a certificate this long before it expires, on the next apply. The key stays the same. A node reads the new certificate after rr\_ctl reload. | `number` | `720` | no |
+| cert\_validity\_hours | Lifetime of node and client certificates. | `number` | `8760` | no |
+| clients | Client certificates to issue: a map of name to SPIFFE ID, for example { monitor = "spiffe://example.org/rr/monitor", admin = "spiffe://example.org/rr/admin" }. The nodes read the clients named in node\_readable\_clients, for their health probe. A client gets its rights from an ACL rule, not from its certificate. | `map(string)` | `{}` | no |
+| create\_kms\_key | Make the KMS key that encrypts the secrets, with rotation on. false uses kms\_key\_arn. | `bool` | `true` | no |
+| key\_version | Version of the node and client private keys. Raise it to make new keys and certificates for all of them on the next apply. | `number` | `1` | no |
+| kms\_key\_arn | KMS key that encrypts the secrets, when create\_kms\_key is false. | `string` | `null` | no |
+| node\_readable\_clients | Names from clients whose certificate and key every node may read, for its health probe. | `list(string)` | `[]` | no |
+| port | Port of the node listener (listen\_port in rr.conf). Part of each node's identity. | `number` | `7443` | no |
+| recovery\_window\_in\_days | Days a deleted secret can be restored, 7 to 30, or 0 to delete at once. A node's data cannot be read without its KEK, so keep the default unless the data does not matter. | `number` | `30` | no |
+| tags | Tags for every resource. | `map(string)` | `{}` | no |
 
 ## Outputs
 
-`secret_name_prefix`, `kms_key_arn`, `ca_key_readers`, `node_ids`, `node_ca_cert_pem`, `client_ca_cert_pem`,
-`ca_cert_secret_arns`, `node_secret_arns` (`{ cert, key, kek }` by node), `client_secret_arns`
-(`{ cert, key }` by client), `node_policy_json` (by node).
+| Name | Description |
+| ---- | ----------- |
+| ca\_cert\_secret\_arns | Secrets that hold the CA certificates: { nodes, clients }. |
+| ca\_key\_readers | Principals that may read the key of a CA made here; empty when both CAs were brought. |
+| client\_ca\_cert\_pem | Certificate of the client CA (tls\_ca). |
+| client\_secret\_arns | Secrets of each client, by client name: { cert, key }, both PEM. |
+| kms\_key\_arn | KMS key that encrypts the secrets. Readers need kms:Decrypt on it. |
+| node\_ca\_cert\_pem | Certificate of the node CA (peer\_tls\_ca, and the --ca of clients). |
+| node\_ids | SPIFFE ID of each node, `spiffe://<trust_domain>/node/<host>:<port>`, by node name. |
+| node\_policy\_json | IAM policy for each node, by node name: read its own secrets, the CA certificates and the probe clients. Attach it to the instance role or the IRSA role. |
+| node\_secret\_arns | Secrets of each node, by node name: { cert, key, kek }. cert and key are PEM; kek is 32 bytes in base64. |
+| secret\_name\_prefix | Prefix of every secret of the cluster: `ratchet/<name>`. |
+<!-- END_TF_DOCS -->

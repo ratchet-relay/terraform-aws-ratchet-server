@@ -29,3 +29,19 @@ AWS, on EC2 or on EKS.
   `/var/lib/ratchet`).
 - **Founding the cluster is not done by Terraform.** `rr_cluster start-cluster` runs once, after
   every node is up and forming.
+
+## Tests
+
+| Layer | What | When |
+|-------|------|------|
+| Static | `terraform fmt` and `validate`, tflint (with the AWS rules), trivy, terraform-docs up to date | every push and pull request (`checks.yml`) |
+| Unit | `terraform test`, plan only, in `modules/*/tests`: names, inputs that must be refused, no key through a stored attribute | every push and pull request (`checks.yml`) |
+| Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs and the state | merge queue, or by hand (`integration.yml`) |
+| Versions | the integration tests again, at the lowest Terraform and provider versions the modules allow | merge queue, or by hand (`integration.yml`) |
+
+Planned: a nightly run in a real AWS account that applies `examples/ec2-standalone`, checks the
+node with `rr_health` and destroys it. It covers what moto cannot: IAM and KMS policies, and a
+booted instance.
+
+A module's README opts in to terraform-docs with the `BEGIN_TF_DOCS` and `END_TF_DOCS` markers.
+To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
