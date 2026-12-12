@@ -24,12 +24,6 @@ variable "client_cidr_blocks" {
   type        = list(string)
 }
 
-variable "image" {
-  description = "Server image."
-  type        = string
-  default     = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
-}
-
 variable "node_ca_cert_file" {
   description = "PEM file of your node CA (pathlen:0)."
   type        = string

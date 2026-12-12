@@ -3,6 +3,11 @@
 
 locals {
   monitor = var.monitor_client == null ? [] : [var.monitor_client]
+
+  # A release version, as its tag is written with or without the v: 1.2.3, or 1.2.3-rc.1.
+  version_pattern = "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+  server_versions = { for k, n in var.nodes : k => "v${trimprefix(coalesce(n.server_version, var.server_version), "v")}" }
+  images          = { for k, v in local.server_versions : k => "${var.image_repository}:${v}" }
 }
 
 module "dns" {
@@ -56,7 +61,7 @@ module "node" {
   host               = module.dns.fqdns[each.key]
   port               = var.port
   role               = each.value.role
-  image              = coalesce(each.value.image, var.image)
+  image              = local.images[each.key]
   subnet_id          = each.value.subnet_id
   private_ip         = each.value.private_ip
   security_group_ids = [module.security_groups.security_group_id]

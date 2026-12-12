@@ -30,7 +30,7 @@ module "ratchet" {
   vpc_id       = module.vpc.vpc_id
   zone_name    = "ratchet.internal"
   trust_domain = "example.org"
-  image        = "ghcr.io/ratchet-relay/ratchet-server:v0.1.0"
+  server_version = "0.1.0"
 
   nodes = {
     ratchet-0 = { subnet_id = module.vpc.private_subnets[0] }
@@ -51,6 +51,11 @@ module "ratchet" {
 }
 ```
 
+Each node runs `ghcr.io/ratchet-relay/ratchet-server:v<server_version>`. `server_version` has no
+default: a new version replaces every instance, so an upgrade is always a line you change, never a
+side effect of a new release of this module. Point `image_repository` at a mirror, such as an ECR
+pull-through cache for nodes without a way to ghcr.io; it must carry the release tags.
+
 For a single node, give one node with `role = "standalone"`. A cluster has 3 to 16 clustered
 nodes, plus any read replicas (`role = "read_replica"`). Each node's subnet sets its zone in
 `rr.conf`, so spread the clustered nodes over availability zones.
@@ -67,11 +72,11 @@ rr_cluster start-cluster --node=ratchet-0.ratchet.internal:7443 --node=... \
 The admin client is `admin_principal`. It may create topics and set ACLs only while the cluster has
 no ACL rule, so give it a rule of its own before you add others.
 
-**Upgrades.** A new `image` replaces every instance in one apply. Each node keeps its address
-and data, but the whole cluster restarts at once. To roll an upgrade instead, give one node the
-new image (`ratchet-0 = { subnet_id = ..., image = "...:v0.2.0" }`), apply, and wait for
-`rr_cluster list-nodes` to show the node healthy. Repeat for each node, then set `image` and drop
-the per-node images: that last apply changes nothing.
+**Upgrades.** A new `server_version` replaces every instance in one apply. Each node keeps its
+address and data, but the whole cluster restarts at once. To roll an upgrade instead, give one
+node the new version (`ratchet-0 = { subnet_id = ..., server_version = "0.2.0" }`), apply, and
+wait for `rr_cluster list-nodes` to show the node healthy. Repeat for each node, then set
+`server_version` and drop the per-node versions: that last apply changes nothing.
 
 ## Design rules
 
@@ -79,8 +84,8 @@ the per-node images: that last apply changes nothing.
   certificate. Peers dial that address and clients are redirected to it, so every node has a fixed
   name from `modules/dns`, and its data lives on storage that outlives the instance or pod.
 - **EC2 and EKS share one contract:** the node names, the secret layout of `modules/pki`, and the
-  server image `ghcr.io/ratchet-relay/ratchet-server` (UID 10001, `/etc/ratchet`,
-  `/var/lib/ratchet`).
+  server image `ghcr.io/ratchet-relay/ratchet-server:v<server_version>` (UID 10001,
+  `/etc/ratchet`, `/var/lib/ratchet`).
 - **Founding the cluster is not done by Terraform.** `rr_cluster start-cluster` runs once, after
   every node is up and forming.
 
@@ -124,10 +129,10 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
-| image | Server image with a fixed version or digest, for example ghcr.io/ratchet-relay/ratchet-server:v0.1.0. A change replaces every instance that names no image of its own: see the README before an upgrade. | `string` | n/a | yes |
 | name | Name of the cluster. It prefixes the secrets (`ratchet/<name>`), the KMS alias and the security group. | `string` | n/a | yes |
 | node\_ca | The CA of the node certificates: { generate = true }, or { cert\_pem, key\_secret\_arn } of your own. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
-| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. image overrides the cluster's image for one node, to roll an upgrade one node at a time. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) image = optional(string) }))``` | n/a | yes |
+| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) }))``` | n/a | yes |
+| server\_version | Version of Ratchet Relay Server to run, such as 0.1.0 or v0.1.0-rc.1: a release tag, with or without its v. Every node runs `<image_repository>:v<version>`. A change replaces every instance that names no version of its own: see the README before an upgrade. | `string` | n/a | yes |
 | trust\_domain | SPIFFE trust domain of the cluster: node IDs are `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
 | vpc\_id | VPC of the nodes. The private hosted zone is associated with it. | `string` | n/a | yes |
 | zone\_name | Private hosted zone of the node names, for example ratchet.internal. | `string` | n/a | yes |
@@ -143,6 +148,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | egress\_cidr\_blocks | Where the nodes may connect: peers, ghcr.io and the AWS APIs. | `list(string)` | ```[ "0.0.0.0/0" ]``` | no |
 | enable\_ssm | Let the nodes use Session Manager: no SSH, and ratchet-health runs through SSM. | `bool` | `true` | no |
 | final\_snapshot | Take a snapshot of each data volume when it is destroyed. | `bool` | `true` | no |
+| image\_repository | Where the nodes pull the server image from: the release repository, or a mirror of it such as an ECR pull-through cache. Its tags must be the release tags. | `string` | `"ghcr.io/ratchet-relay/ratchet-server"` | no |
 | instance\_type | Instance type of every node that names none. arm64 and x86\_64 both work. | `string` | `"m7g.large"` | no |
 | kms\_key\_arn | KMS key of the secrets, when create\_kms\_key is false. | `string` | `null` | no |
 | log\_level | Server log level: trace, debug, info, warn or error. | `string` | `"info"` | no |
@@ -162,6 +168,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | data\_volume\_ids | EBS data volume of each node, by node name. It outlives the instance. |
 | endpoints | host:port of each node, by node name: what clients and peers dial. |
 | found\_cluster | The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node. |
+| images | Server image of each node, by node name. |
 | instance\_ids | Instance of each node, by node name, for Session Manager. |
 | node\_ca\_cert\_pem | Certificate of the node CA: the --ca of clients. |
 | node\_ids | SPIFFE ID of each node, by node name. |
@@ -169,5 +176,6 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | rr\_conf | The rr.conf of each node, by node name. |
 | secret\_name\_prefix | Prefix of every secret of the cluster. |
 | security\_group\_id | Security group of the nodes. |
+| server\_versions | Server version of each node, by node name, as its release tag. |
 | zone\_id | Private hosted zone of the node names. |
 <!-- END_TF_DOCS -->
