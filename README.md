@@ -1,5 +1,8 @@
 # terraform-aws-ratchet-server
 
+[![Checks](https://github.com/ratchet-relay/terraform-aws-ratchet-server/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/ratchet-relay/terraform-aws-ratchet-server/actions/workflows/checks.yml?query=branch%3Amain)
+[![Integration](https://github.com/ratchet-relay/terraform-aws-ratchet-server/actions/workflows/integration.yml/badge.svg?event=merge_group)](https://github.com/ratchet-relay/terraform-aws-ratchet-server/actions/workflows/integration.yml?query=event%3Amerge_group)
+
 Terraform module for [Ratchet Relay Server](https://github.com/ratchet-relay/ratchet-server) on
 AWS, on EC2 or on EKS.
 
