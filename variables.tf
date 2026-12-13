@@ -18,7 +18,9 @@ variable "nodes" {
     nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private_ip
     fixes the node's address; by default it takes one from the subnet, and keeps it across
     instance replacements either way. server_version overrides the cluster's version for one
-    node, to roll an upgrade one node at a time.
+    node, to roll an upgrade one node at a time. monitoring = false keeps one node from shipping
+    its log and publishing its certificate metric while monitoring is on, to turn it on one node
+    at a time: each change replaces the node's instance.
   EOT
   type = map(object({
     subnet_id      = string
@@ -26,6 +28,7 @@ variable "nodes" {
     private_ip     = optional(string)
     instance_type  = optional(string)
     server_version = optional(string)
+    monitoring     = optional(bool, true)
   }))
 
   validation {
@@ -245,6 +248,26 @@ variable "log_level" {
   description = "Server log level: trace, debug, info, warn or error."
   type        = string
   default     = "info"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Monitoring
+
+variable "monitoring" {
+  description = <<-EOT
+    The monitoring module, or null for none: the server log in the log group `/ratchet/<name>`,
+    alarms on each node's status checks and certificates, and an SNS topic. { log_retention_days,
+    alarm_topic_arn, kms_key_arn, certificate_days_left }: see modules/monitoring. Turning it on
+    replaces every instance in one apply, as a new server_version does; to roll it, see the
+    README.
+  EOT
+  type = object({
+    log_retention_days    = optional(number, 90)
+    alarm_topic_arn       = optional(string)
+    kms_key_arn           = optional(string)
+    certificate_days_left = optional(number, 30)
+  })
+  default = null
 }
 
 # ---------------------------------------------------------------------------------------------

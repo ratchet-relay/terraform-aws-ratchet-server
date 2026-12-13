@@ -141,6 +141,48 @@ run "bootstrap_holds_arns_not_secrets" {
     condition     = !strcontains(output.bootstrap, "ratchet-health")
     error_message = "Without a monitor client there is no ratchet-health."
   }
+
+  assert {
+    condition = (strcontains(output.bootstrap, "--log-driver journald --log-opt tag=ratchet") &&
+      !strcontains(output.bootstrap, "awslogs") && !strcontains(output.bootstrap, "ratchet-cert-metric") &&
+    !strcontains(output.bootstrap, "openssl") && length(aws_iam_role_policy.monitoring) == 0)
+    error_message = "Without monitoring, the log stays in the journal, nothing publishes a metric, and the role has no monitoring policy."
+  }
+}
+
+run "monitoring_ships_the_log_and_publishes_the_certificate_metric" {
+  # The bootstrap names the data volume, known only once it is made: apply, against the mock,
+  # in a state of its own so that the plans after it start from nothing.
+  command   = apply
+  state_key = "applied"
+
+  variables {
+    monitoring = {
+      log_group        = "/ratchet/orders"
+      log_stream       = "ratchet-1"
+      metric_namespace = "Ratchet"
+      policy_json      = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"logs:PutLogEvents\",\"Resource\":\"*\"}]}"
+    }
+  }
+
+  assert {
+    condition     = strcontains(output.bootstrap, "--ulimit nofile=65536:65536 --log-driver awslogs --log-opt awslogs-region=us-east-1 --log-opt awslogs-group=/ratchet/orders --log-opt awslogs-stream=ratchet-1 --log-opt awslogs-create-stream=false --log-opt mode=non-blocking --log-opt max-buffer-size=4m -v")
+    error_message = "The server log goes to the node's own stream, which Docker must not try to make, and never blocks the server."
+  }
+
+  assert {
+    condition = (strcontains(output.bootstrap, "retry dnf install -y docker openssl\n") &&
+      strcontains(output.bootstrap, "openssl s_client -connect 127.0.0.1:7443 -servername 'ratchet-1.mq.internal'") &&
+      strcontains(output.bootstrap, "--namespace 'Ratchet'") &&
+      strcontains(output.bootstrap, "--dimensions 'Cluster=orders,Node=ratchet-1'") &&
+    strcontains(output.bootstrap, "systemctl enable --now ratchet-cert-metric.timer"))
+    error_message = "A timer must publish the days left on the certificate the node's listener presents, with the cluster and node as dimensions."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.monitoring) == 1 && aws_iam_role_policy.monitoring[0].policy == var.monitoring.policy_json
+    error_message = "The role must carry the monitoring module's policy for the node."
+  }
 }
 
 run "monitor_client_adds_ratchet_health" {
@@ -291,6 +333,21 @@ run "refuses_overriding_a_module_setting" {
   }
 
   expect_failures = [var.settings]
+}
+
+run "refuses_a_log_group_that_would_split_the_command_line" {
+  command = plan
+
+  variables {
+    monitoring = {
+      log_group        = "/ratchet/orders --privileged"
+      log_stream       = "ratchet-1"
+      metric_namespace = "Ratchet"
+      policy_json      = "{}"
+    }
+  }
+
+  expect_failures = [var.monitoring]
 }
 
 run "refuses_a_newline_in_a_setting" {

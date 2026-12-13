@@ -1,4 +1,5 @@
-# The root module: three clustered nodes in three zones and a read replica, an existing zone.
+# The root module: three clustered nodes in three zones and a read replica, an existing zone,
+# and monitoring with the replica held back.
 
 variable "server_version" {
   description = "Server version. A change must replace every instance and keep its address and data."
@@ -10,6 +11,12 @@ variable "ratchet_0_version" {
   description = "Server version of ratchet-0 alone, as in the first step of a rolling upgrade."
   type        = string
   default     = null
+}
+
+variable "replica_monitoring" {
+  description = "Monitoring of replica-0: false holds it back, as before turning it on one node at a time."
+  type        = bool
+  default     = false
 }
 
 resource "aws_vpc" "this" {
@@ -53,7 +60,7 @@ module "cluster" {
     ratchet-0 = { subnet_id = aws_subnet.this["a"].id, server_version = var.ratchet_0_version }
     ratchet-1 = { subnet_id = aws_subnet.this["b"].id, private_ip = "10.0.2.50" }
     ratchet-2 = { subnet_id = aws_subnet.this["c"].id, instance_type = "m7i.large" }
-    replica-0 = { subnet_id = aws_subnet.this["a"].id, role = "read_replica" }
+    replica-0 = { subnet_id = aws_subnet.this["a"].id, role = "read_replica", monitoring = var.replica_monitoring }
   }
 
   clients = {
@@ -69,6 +76,7 @@ module "cluster" {
   settings                = { storage = { txlog_file_bytes = "512MB" } }
   recovery_window_in_days = 0
   final_snapshot          = false
+  monitoring              = { log_retention_days = 7 }
 }
 
 output "cluster" {
@@ -83,5 +91,6 @@ output "cluster" {
 
     certificate_expiry      = module.cluster.certificate_expiry
     node_certificate_expiry = module.cluster.node_certificate_expiry
+    monitoring              = module.cluster.monitoring
   }
 }

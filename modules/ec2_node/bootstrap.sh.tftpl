@@ -25,7 +25,7 @@ retry() {
 }
 
 log "installing docker"
-retry dnf install -y docker
+retry dnf install -y docker%{ if metric != "" } openssl%{ endif }
 systemctl enable --now docker
 
 # The data volume is attached after the instance starts. On Nitro it is an NVMe device whose
@@ -178,7 +178,7 @@ TimeoutStopSec=150
 ExecStartPre=-/usr/bin/docker rm -f ratchet
 ExecStartPre=-/usr/local/sbin/ratchet-fetch
 ExecStartPre=/bin/sh -c 'docker image inspect $IMAGE >/dev/null 2>&1 || docker pull $IMAGE'
-ExecStart=/usr/bin/docker run --rm --name ratchet --network host --ulimit nofile=65536:65536 --log-driver journald --log-opt tag=ratchet -v $ETC:$ETC:ro -v $DATA:$DATA $IMAGE
+ExecStart=/usr/bin/docker run --rm --name ratchet --network host --ulimit nofile=65536:65536 ${log_driver} -v $ETC:$ETC:ro -v $DATA:$DATA $IMAGE
 ExecStop=/usr/bin/docker stop --time 120 ratchet
 
 [Install]
@@ -186,4 +186,65 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now ratchet.service
+%{ if metric != "" ~}
+
+# ratchet-cert-metric: publish ${metric}/CertificateDaysLeft, the days left on the certificate
+# that the server presents, or on the node CA or client CA it holds if one ends sooner. It reads
+# the certificate from the listener, not the file: a renewed file is served only after a
+# restart. While the server presents none, it publishes nothing, and the alarm counts that.
+log "writing ratchet-cert-metric"
+cat >/usr/local/sbin/ratchet-cert-metric <<'METRIC'
+#!/bin/bash
+set -euo pipefail
+ETC=/etc/ratchet
+
+# The server sends its certificate before it asks for the client's: no client certificate needed.
+hello=$(timeout 20 openssl s_client -connect 127.0.0.1:${port} -servername '${host}' </dev/null 2>/dev/null || true)
+if ! served=$(openssl x509 <<<"$hello" 2>/dev/null); then
+	echo "ratchet-cert-metric: the server on port ${port} presents no certificate" >&2
+	exit 1
+fi
+
+# end PEM: the certificate's end date, in seconds since the epoch.
+end() {
+	date -d "$(openssl x509 -noout -enddate <<<"$1" | cut -d= -f2)" +%s
+}
+first=$(end "$served")
+for ca in "$ETC/tls/nodes-ca.pem" "$ETC/tls/clients-ca.pem"; do
+	t=$(end "$(cat "$ca")")
+	if [ "$t" -lt "$first" ]; then
+		first=$t
+	fi
+done
+days=$(awk -v t="$first" -v now="$(date +%s)" 'BEGIN { printf "%.2f", (t - now) / 86400 }')
+
+aws cloudwatch put-metric-data --region '${region}' --namespace '${metric}' \
+	--metric-name CertificateDaysLeft --dimensions 'Cluster=${cluster},Node=${node_name}' \
+	--unit None --value "$days"
+METRIC
+chmod 0755 /usr/local/sbin/ratchet-cert-metric
+
+cat >/etc/systemd/system/ratchet-cert-metric.service <<'UNIT'
+[Unit]
+Description=Publish the days left on the Ratchet Relay node's certificates
+After=ratchet.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ratchet-cert-metric
+UNIT
+cat >/etc/systemd/system/ratchet-cert-metric.timer <<'UNIT'
+[Unit]
+Description=Publish the days left on the Ratchet Relay node's certificates every 15 minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now ratchet-cert-metric.timer
+%{ endif ~}
 log "done: journalctl -u ratchet shows the server log; systemctl restart ratchet picks up renewed certificates"

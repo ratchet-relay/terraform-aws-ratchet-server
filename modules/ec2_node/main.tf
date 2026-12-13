@@ -53,6 +53,19 @@ locals {
     ))
   ])
 
+  # The server log: journald by default, or CloudWatch Logs through the monitoring module.
+  # awslogs never makes the stream (the module does), and never blocks the server: past its
+  # buffer, while CloudWatch cannot be reached, it drops lines that the journal still holds.
+  log_driver = var.monitoring == null ? "--log-driver journald --log-opt tag=ratchet" : join(" ", [
+    "--log-driver awslogs",
+    "--log-opt awslogs-region=${data.aws_region.current.region}",
+    "--log-opt awslogs-group=${var.monitoring.log_group}",
+    "--log-opt awslogs-stream=${var.monitoring.log_stream}",
+    "--log-opt awslogs-create-stream=false",
+    "--log-opt mode=non-blocking",
+    "--log-opt max-buffer-size=4m",
+  ])
+
   bootstrap = templatefile("${path.module}/bootstrap.sh.tftpl", {
     region          = data.aws_region.current.region
     image           = var.image
@@ -66,6 +79,11 @@ locals {
     monitor_key     = var.monitor_secret_arns == null ? "" : var.monitor_secret_arns.key
     port            = var.port
     rr_conf         = local.rr_conf
+    log_driver      = local.log_driver
+    metric          = var.monitoring == null ? "" : var.monitoring.metric_namespace
+    cluster         = var.name
+    node_name       = var.node_name
+    host            = var.host
   })
 
   tags = merge(var.tags, { "ratchet:cluster" = var.name, "ratchet:node" = var.node_name })
@@ -101,7 +119,7 @@ resource "aws_ebs_volume" "data" {
 }
 
 # ---------------------------------------------------------------------------------------------
-# What the node may do: read its secrets, and Session Manager.
+# What the node may do: read its secrets, write its log and certificate metric, and Session Manager.
 
 data "aws_iam_policy_document" "assume" {
   statement {
@@ -125,6 +143,14 @@ resource "aws_iam_role_policy" "secrets" {
   name   = "ratchet-secrets"
   role   = aws_iam_role.this.id
   policy = var.node_policy_json
+}
+
+resource "aws_iam_role_policy" "monitoring" {
+  count = var.monitoring == null ? 0 : 1
+
+  name   = "ratchet-monitoring"
+  role   = aws_iam_role.this.id
+  policy = var.monitoring.policy_json
 }
 
 resource "aws_iam_role_policy_attachment" "ssm" {
@@ -177,7 +203,7 @@ resource "aws_instance" "this" {
     ignore_changes = [ami]
   }
 
-  depends_on = [aws_iam_role_policy.secrets]
+  depends_on = [aws_iam_role_policy.secrets, aws_iam_role_policy.monitoring]
 }
 
 # Stop the instance before detaching, so the server shuts down cleanly when the instance is

@@ -101,6 +101,74 @@ run "standalone_node" {
   }
 }
 
+run "monitoring_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(module.monitoring) == 0 && output.monitoring == null
+    error_message = "Monitoring must be off unless asked for."
+  }
+}
+
+run "monitoring_on" {
+  command = plan
+
+  variables {
+    monitoring = { log_retention_days = 30 }
+  }
+
+  override_data {
+    target = module.monitoring[0].data.aws_caller_identity.current
+    values = { account_id = "123456789012" }
+  }
+
+  assert {
+    condition     = output.monitoring.log_group_name == "/ratchet/orders" && output.monitoring.metric_namespace == "Ratchet"
+    error_message = "The log group is /ratchet/<name>."
+  }
+
+  assert {
+    condition     = module.monitoring[0].log_streams == { solo = "solo" }
+    error_message = "The node has its own stream."
+  }
+
+  assert {
+    condition     = strcontains(module.monitoring[0].node_policy_json["solo"], "arn:aws:logs:us-east-1:123456789012:log-group:/ratchet/orders:log-stream:solo")
+    error_message = "The node's monitoring policy names its own stream."
+  }
+
+  assert {
+    condition     = output.monitoring.alarm_names["solo"] == { attached-ebs = "ratchet-orders-solo-attached-ebs", certificate = "ratchet-orders-solo-certificate", instance-status = "ratchet-orders-solo-instance-status", system-status = "ratchet-orders-solo-system-status" }
+    error_message = "The node has its status check alarms and its certificate alarm."
+  }
+}
+
+run "monitoring_on_with_a_node_held_back" {
+  command = plan
+
+  variables {
+    monitoring = {}
+    nodes = {
+      solo = { subnet_id = "subnet-0123456789abcdef0", role = "standalone", monitoring = false }
+    }
+  }
+
+  override_data {
+    target = module.monitoring[0].data.aws_caller_identity.current
+    values = { account_id = "123456789012" }
+  }
+
+  assert {
+    condition     = length(module.monitoring[0].log_streams) == 0 && length(module.monitoring[0].node_policy_json) == 0
+    error_message = "A node with monitoring = false gets no stream and no policy."
+  }
+
+  assert {
+    condition     = keys(output.monitoring.alarm_names["solo"]) == ["attached-ebs", "instance-status", "system-status"]
+    error_message = "A node held back keeps its status check alarms, and has no certificate alarm."
+  }
+}
+
 run "three_clustered_and_a_replica" {
   command = plan
 

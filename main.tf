@@ -8,6 +8,10 @@ locals {
   version_pattern = "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
   server_versions = { for k, n in var.nodes : k => "v${trimprefix(coalesce(n.server_version, var.server_version), "v")}" }
   images          = { for k, v in local.server_versions : k => "${var.image_repository}:${v}" }
+
+  # The nodes that ship their log and publish their certificate metric: from the variables
+  # alone, so the log streams can be made before the instances that write them.
+  reporting_nodes = var.monitoring == null ? [] : sort([for k, n in var.nodes : k if n.monitoring])
 }
 
 module "dns" {
@@ -82,4 +86,26 @@ module "node" {
     clients_ca_cert = module.pki.ca_cert_secret_arns["clients"]
   })
   monitor_secret_arns = var.monitor_client == null ? null : module.pki.client_secret_arns[var.monitor_client]
+
+  monitoring = contains(local.reporting_nodes, each.key) ? {
+    log_group        = module.monitoring[0].log_group_name
+    log_stream       = module.monitoring[0].log_streams[each.key]
+    metric_namespace = module.monitoring[0].metric_namespace
+    policy_json      = module.monitoring[0].node_policy_json[each.key]
+  } : null
+}
+
+module "monitoring" {
+  source = "./modules/monitoring"
+  count  = var.monitoring == null ? 0 : 1
+
+  name                  = var.name
+  nodes                 = { for k, n in module.node : k => { instance_id = n.instance_id } }
+  reporting_nodes       = local.reporting_nodes
+  log_retention_days    = var.monitoring.log_retention_days
+  alarm_topic_arn       = var.monitoring.alarm_topic_arn
+  kms_key_arn           = var.monitoring.kms_key_arn
+  certificate_days_left = var.monitoring.certificate_days_left
+  certificates_to_sign  = module.pki.certificates_to_sign
+  tags                  = var.tags
 }

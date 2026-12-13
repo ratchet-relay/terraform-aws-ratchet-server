@@ -18,8 +18,9 @@ AWS, on EC2 or on EKS.
 | `modules/dns` | Route53 private zone and the node names | written |
 | `modules/security_groups` | Port 7443 between nodes and from clients | written |
 | `modules/ec2_node` | One node: instance, its own network interface and EBS data volume, IAM role, the server image under systemd | written |
+| `modules/monitoring` | The server log in CloudWatch Logs, alarms on each node's status checks and certificates, an SNS topic | written |
 | `modules/eks` | The AWS side of an EKS install (IRSA roles, storage class), and the Helm chart | stub |
-| root module | An EC2 cluster: `pki`, `dns`, `security_groups` and one `ec2_node` for each node | written |
+| root module | An EC2 cluster: `pki`, `dns`, `security_groups`, one `ec2_node` for each node, and optionally `monitoring` | written |
 | `examples/ec2-standalone`, `examples/ec2-three-node` | The root module, one node or three | written |
 | `examples/eks-three-node` | | stub |
 
@@ -92,8 +93,9 @@ old ones end, restart one node at a time through Session Manager with
 `rr_cluster list-nodes` to show the node healthy before the next one.
 
 `node_certificate_expiry` gives the earliest end date that each node depends on: its certificate,
-the node CA or the client CA. `certificate_expiry` gives every certificate's end date. Alarm on
-them. This module never renews a CA.
+the node CA or the client CA. `certificate_expiry` gives every certificate's end date. With
+`monitoring` on, each node's alarm watches the certificate it actually presents (see below). This
+module never renews a CA.
 
 **CA keys off AWS.** With `node_ca` and `client_ca` set to `{ cert_pem, offline = true }`, the CA
 keys never reach AWS. An apply makes each new node's and client's key and a CSR; you sign the
@@ -101,6 +103,29 @@ CSRs from `certificate_requests` where the CA keys live, and apply again with th
 `signed_certificates`. Renewal works the same way: `certificates_to_sign` lists what is new or
 due. A new node cannot start before its certificate is applied. See
 [modules/pki](modules/pki/README.md#offline--cert_pem-offline--true--for-production).
+
+**Monitoring.** `monitoring = {}` turns on [modules/monitoring](modules/monitoring/README.md):
+
+- the server log in the log group `/ratchet/<name>`, one stream per node, through Docker's
+  `awslogs` driver (`journalctl -u ratchet` keeps working);
+- alarms on each node's EC2 status checks, system, instance and attached EBS;
+- an alarm on each node's certificate: a timer on the node publishes the days left on the
+  certificate its server presents, or on a CA if one ends sooner, and the alarm fires below
+  `certificate_days_left` (30, the renewal window) or when the node stops reporting;
+- an SNS topic that every alarm notifies, or yours in `alarm_topic_arn`. Subscribe to it.
+
+```hcl
+monitoring = {
+  log_retention_days = 365
+  alarm_topic_arn    = aws_sns_topic.oncall.arn
+}
+```
+
+Turning monitoring on changes every node's bootstrap, so it replaces every instance in one apply,
+as a new `server_version` does. To roll it instead, turn it on with every node held back
+(`ratchet-0 = { subnet_id = ..., monitoring = false }`, and so on), apply, then drop
+`monitoring = false` from one node at a time, waiting for `rr_cluster list-nodes` to show it
+healthy before the next. A held-back node keeps its status check alarms.
 
 ## Design rules
 
@@ -112,8 +137,10 @@ due. A new node cannot start before its certificate is applied. See
   `/etc/ratchet`, `/var/lib/ratchet`).
 - **The cluster name is a namespace shared with the UI module.** Everything here is named from
   `ratchet` and the cluster `name`: secrets under `ratchet/<name>/` (`ca/`, `node/`, `client/`),
-  the KMS alias `alias/ratchet-<name>`, the security group `ratchet-<name>-node`, IAM roles and
-  instance profiles `ratchet-node-*`, and the tags `ratchet:cluster` and `ratchet:node`. The
+  the KMS aliases `alias/ratchet-<name>` and `alias/ratchet-<name>-monitoring`, the security
+  group `ratchet-<name>-node`, IAM roles and instance profiles `ratchet-node-*`, the log group
+  `/ratchet/<name>`, the topic `ratchet-<name>-alarms`, alarms `ratchet-<name>-<node>-*`, and the
+  tags `ratchet:cluster` and `ratchet:node`. The
   ratchet-ui module uses the same cluster name with a `ui` segment in every name it makes
   (`ratchet/<name>/ui/`, `ratchet-<name>-ui`, `ratchet:ui`), so nothing in this module may take a
   name with that segment.
@@ -130,13 +157,13 @@ due. A new node cannot start before its certificate is applied. See
 | Layer | What | When |
 |-------|------|------|
 | Static | `terraform fmt` and `validate`, tflint (with the AWS rules), trivy, terraform-docs up to date | every push and pull request (`checks.yml`) |
-| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap, and its `ratchet-fetch` run in an Amazon Linux 2023 container | every push and pull request (`checks.yml`) |
+| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, alarms, IAM statements, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap, and its `ratchet-fetch` and `ratchet-cert-metric` run in an Amazon Linux 2023 container | every push and pull request (`checks.yml`) |
 | Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs, the state, and a whole EC2 cluster | merge queue, or by hand (`integration.yml`) |
 | Versions | the integration tests again, at the lowest Terraform and provider versions the modules allow | merge queue, or by hand (`integration.yml`) |
 
 Planned: a nightly run in a real AWS account that applies `examples/ec2-standalone`, checks the
 node with `rr_health` and destroys it. It covers what moto cannot: IAM and KMS policies, and a
-booted instance.
+booted instance, including its log reaching CloudWatch and its certificate metric.
 
 A module's README opts in to terraform-docs with the `BEGIN_TF_DOCS` and `END_TF_DOCS` markers.
 To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
@@ -156,6 +183,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | Name | Source | Version |
 | ---- | ------ | ------- |
 | dns | ./modules/dns | n/a |
+| monitoring | ./modules/monitoring | n/a |
 | node | ./modules/ec2_node | n/a |
 | pki | ./modules/pki | n/a |
 | security\_groups | ./modules/security_groups | n/a |
@@ -167,7 +195,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
 | name | Name of the cluster. It prefixes the secrets (`ratchet/<name>`), the KMS alias and the security group. | `string` | n/a | yes |
 | node\_ca | The CA of the node certificates: { generate = true }; { cert\_pem, key\_secret\_arn } of your own; or { cert\_pem, offline = true }, which keeps the CA key out of AWS and signs through signed\_certificates. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
-| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) }))``` | n/a | yes |
+| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. monitoring = false keeps one node from shipping its log and publishing its certificate metric while monitoring is on, to turn it on one node at a time: each change replaces the node's instance. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) monitoring = optional(bool, true) }))``` | n/a | yes |
 | server\_version | Version of Ratchet Relay Server to run, such as 0.1.0 or v0.1.0-rc.1: a release tag, with or without its v. Every node runs `<image_repository>:v<version>`. A change replaces every instance that names no version of its own: see the README before an upgrade. | `string` | n/a | yes |
 | trust\_domain | SPIFFE trust domain of the cluster: node IDs are `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
 | vpc\_id | VPC of the nodes. The private hosted zone is associated with it. | `string` | n/a | yes |
@@ -189,6 +217,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | kms\_key\_arn | KMS key of the secrets, when create\_kms\_key is false. | `string` | `null` | no |
 | log\_level | Server log level: trace, debug, info, warn or error. | `string` | `"info"` | no |
 | monitor\_client | Name of a client in clients whose cert and key each node holds, for the ratchet-health command. It needs an ACL rule with monitor on "*". null: none. | `string` | `null` | no |
+| monitoring | The monitoring module, or null for none: the server log in the log group `/ratchet/<name>`, alarms on each node's status checks and certificates, and an SNS topic. { log\_retention\_days, alarm\_topic\_arn, kms\_key\_arn, certificate\_days\_left }: see modules/monitoring. Turning it on replaces every instance in one apply, as a new server\_version does; to roll it, see the README. | ```object({ log_retention_days = optional(number, 90) alarm_topic_arn = optional(string) kms_key_arn = optional(string) certificate_days_left = optional(number, 30) })``` | `null` | no |
 | port | Port of every node (listen\_port). Peers and clients both use it. | `number` | `7443` | no |
 | recovery\_window\_in\_days | Recovery window of a deleted secret: 0, or 7 to 30. | `number` | `30` | no |
 | settings | More rr.conf settings for every node, by section. See the ec2\_node module. | `map(map(string))` | `{}` | no |
@@ -210,6 +239,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | found\_cluster | The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node. |
 | images | Server image of each node, by node name. |
 | instance\_ids | Instance of each node, by node name, for Session Manager. |
+| monitoring | With monitoring on: { log\_group\_name, alarm\_topic\_arn, kms\_key\_arn, metric\_namespace, alarm\_names }, alarm\_names by node name. null with monitoring off. |
 | node\_ca\_cert\_pem | Certificate of the node CA: the --ca of clients. |
 | node\_certificate\_expiry | Earliest end date (RFC 3339) of what each node needs, by node name: its own certificate, the node CA and the client CA. Alarm on it. |
 | node\_ids | SPIFFE ID of each node, by node name. |

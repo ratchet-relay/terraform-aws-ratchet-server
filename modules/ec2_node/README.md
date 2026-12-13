@@ -35,6 +35,23 @@ With `monitor_secret_arns`, the node also gets the monitor client's cert and key
 `ratchet-health` command. It runs `rr_health` in the container, and its exit code is 0 healthy,
 1 degraded, 2 unhealthy. The monitor client needs an ACL rule with monitor on `"*"`.
 
+With `monitoring`, from [modules/monitoring](../monitoring/README.md), the node does its part:
+
+- **The log.** Docker's `awslogs` driver writes the server log to the node's own stream in the
+  cluster's log group. The stream is made by the monitoring module, and the driver runs with
+  `awslogs-create-stream=false`, so the node needs `logs:PutLogEvents` on that stream alone. It runs
+  in non-blocking mode: while CloudWatch Logs can't be reached, the server keeps running, and lines
+  past the 4 MB buffer are dropped. `journalctl -u ratchet` still shows the whole log, from the
+  `docker run` that the service attaches to.
+- **The certificate metric.** A timer runs `ratchet-cert-metric` every 15 minutes. It reads the
+  certificate that the server presents on its listener, which is what clients see, not the file:
+  a renewed file is served only after a restart. It publishes the days left on that certificate,
+  or on the node CA or client CA if one ends sooner, as `CertificateDaysLeft` in the `Ratchet`
+  namespace, with the dimensions `Cluster` and `Node`. While the server presents no certificate it
+  publishes nothing, and the alarm counts the silence.
+
+The role then also carries the monitoring module's policy for the node.
+
 ## rr.conf
 
 The module writes the role, the zone (the subnet's availability zone), the listener, the TLS and
@@ -53,7 +70,8 @@ time. The `rr_conf` output shows the file.
 
 ## Changes that replace the instance
 
-A new `image`, or any change to the bootstrap or `rr.conf`, replaces the instance. Terraform
+A new `image`, `monitoring` turned on or off, or any change to the bootstrap or `rr.conf`,
+replaces the instance. Terraform
 stops the old instance before it detaches the data volume. The new instance takes the same network
 interface and volume, and the node rejoins with the same identity and data. Replace one node at a
 time, and wait until the cluster lists it as healthy before you replace the next. A new AMI does
@@ -80,6 +98,7 @@ not replace a running node: the next replacement picks it up.
 | [aws_ebs_volume.data](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ebs_volume) | resource |
 | [aws_iam_instance_profile.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_instance_profile) | resource |
 | [aws_iam_role.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
+| [aws_iam_role_policy.monitoring](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.secrets](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy_attachment.ssm](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_instance.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/instance) | resource |
@@ -112,6 +131,7 @@ not replace a running node: the next replacement picks it up.
 | instance\_type | Instance type. Graviton (arm64) and x86\_64 both work: the image is built for both, and the AMI follows the type. | `string` | `"m7g.large"` | no |
 | log\_level | Server log level: trace, debug, info, warn or error. The log is JSON on the journal: journalctl -u ratchet. | `string` | `"info"` | no |
 | monitor\_secret\_arns | Cert and key of the monitor client (pki client\_secret\_arns), for the ratchet-health command on the node. null leaves it out. | ```object({ cert = string key = string })``` | `null` | no |
+| monitoring | The node's part of the monitoring module, or null for none. log\_group and log\_stream: Docker's awslogs driver writes the server log there, and `journalctl -u ratchet` keeps showing it. metric\_namespace: a timer publishes CertificateDaysLeft there every 15 minutes, the days left on the certificate the server presents, or on the node CA or client CA if one ends sooner. policy\_json: the monitoring module's node\_policy\_json for this node. Turning it on or off, or a new log group, stream or namespace, replaces the instance; a new policy does not. | ```object({ log_group = string log_stream = string metric_namespace = string policy_json = string })``` | `null` | no |
 | port | Port of the node listener (listen\_port), as in its certificate. | `number` | `7443` | no |
 | private\_ip | Fixed private IP of the node, or null to take one from the subnet. Either way it stays across instance replacements. | `string` | `null` | no |
 | role | server\_role: standalone (one node, no cluster), clustered, or read\_replica (serves consumers, never votes). | `string` | `"clustered"` | no |
