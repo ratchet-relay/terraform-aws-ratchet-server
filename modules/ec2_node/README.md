@@ -52,6 +52,18 @@ With `monitoring`, from [modules/monitoring](../monitoring/README.md), the node 
 
 The role then also carries the monitoring module's policy for the node.
 
+## Backups and restore
+
+The data volume carries `ratchet:volume = data`, which the backup module's snapshot policy selects
+by. The root volume never carries it. `restore_snapshot_id` makes the data volume from a
+snapshot. That replaces the volume and the instance, and deletes the old volume after its final
+snapshot, so it needs `final_snapshot` on. It is refused for a clustered node: see
+[modules/backup](../backup/README.md#what-a-snapshot-is-good-for).
+
+The instance's `volume_tags` tag the root volume at launch only. Afterwards the provider would
+read them from the data volume too, and an update would strip its tags. So a change to `tags`
+reaches the root volume when the instance is next replaced.
+
 ## rr.conf
 
 The module writes the role, the zone (the subnet's availability zone), the listener, the TLS and
@@ -70,8 +82,8 @@ time. The `rr_conf` output shows the file.
 
 ## Changes that replace the instance
 
-A new `image`, `monitoring` turned on or off, or any change to the bootstrap or `rr.conf`,
-replaces the instance. Terraform
+A new `image`, `monitoring` turned on or off, a `restore_snapshot_id`, or any change to the
+bootstrap or `rr.conf`, replaces the instance. Terraform
 stops the old instance before it detaches the data volume. The new instance takes the same network
 interface and volume, and the node rejoins with the same identity and data. Replace one node at a
 time, and wait until the cluster lists it as healthy before you replace the next. A new AMI does
@@ -134,6 +146,7 @@ not replace a running node: the next replacement picks it up.
 | monitoring | The node's part of the monitoring module, or null for none. log\_group and log\_stream: Docker's awslogs driver writes the server log there, and `journalctl -u ratchet` keeps showing it. metric\_namespace: a timer publishes CertificateDaysLeft there every 15 minutes, the days left on the certificate the server presents, or on the node CA or client CA if one ends sooner. policy\_json: the monitoring module's node\_policy\_json for this node. Turning it on or off, or a new log group, stream or namespace, replaces the instance; a new policy does not. | ```object({ log_group = string log_stream = string metric_namespace = string policy_json = string })``` | `null` | no |
 | port | Port of the node listener (listen\_port), as in its certificate. | `number` | `7443` | no |
 | private\_ip | Fixed private IP of the node, or null to take one from the subnet. Either way it stays across instance replacements. | `string` | `null` | no |
+| restore\_snapshot\_id | Snapshot of a data volume to restore, such as one from the backup module. Setting it replaces the data volume with one made from the snapshot, and the instance with it. The old volume is deleted after its final snapshot, so final\_snapshot must be on. Once applied, it can be dropped: that changes nothing. Restore a standalone node only: a clustered node restored from an older copy can lose committed entries (see the backup module). | `string` | `null` | no |
 | role | server\_role: standalone (one node, no cluster), clustered, or read\_replica (serves consumers, never votes). | `string` | `"clustered"` | no |
 | root\_volume\_size\_gib | Size of the root volume. The server's data is on the data volume, not here. | `number` | `20` | no |
 | settings | More rr.conf settings, by section, for example { storage = { txlog\_file\_bytes = "512MB" } }. The settings that this module writes (listener, TLS files, KEK, role, zone, admin principal, extension path, log format and file) cannot be set here: use the module's variables. | `map(map(string))` | `{}` | no |

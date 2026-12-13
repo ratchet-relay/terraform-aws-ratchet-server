@@ -9,6 +9,9 @@
   moto.py streams GROUP               print the names of the log streams of a log group
   moto.py alarms PREFIX               print the metric alarms whose name starts with PREFIX, as
                                       JSON: name => { namespace, metric, dimensions, actions }
+  moto.py volume ID                   print a volume as JSON: { snapshot_id, tags }
+  moto.py snapshot VOLUME             snapshot a volume, print the snapshot's id
+  moto.py snapshots VOLUME            print the ids of a volume's snapshots
 
 The endpoint is MOTO_ENDPOINT, default http://127.0.0.1:5055.
 """
@@ -51,27 +54,52 @@ def streams(group):
             return sorted(out)
 
 
+# A query protocol call (CloudWatch, EC2): a form in, XML out.
+def query(service, version, form):
+    req = urllib.request.Request(
+        ENDPOINT + "/",
+        data=urllib.parse.urlencode({**form, "Version": version}).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": auth(service)},
+    )
+    with urllib.request.urlopen(req) as resp:
+        return ET.fromstring(resp.read())
+
+
+# Elements in whatever namespace the response uses.
+def find(e, path):
+    return e.find("/".join("{*}" + p for p in path.split("/")))
+
+
+def findall(e, path):
+    return e.findall("/".join("{*}" + p for p in path.split("/")))
+
+
+def volume(vid):
+    v = find(query("ec2", "2016-11-15", {"Action": "DescribeVolumes", "VolumeId.1": vid}), "volumeSet/item")
+    snap = find(v, "snapshotId")
+    return {
+        "snapshot_id": snap.text if snap is not None and snap.text else None,
+        "tags": {find(t, "key").text: find(t, "value").text for t in findall(v, "tagSet/item")},
+    }
+
+
+def snapshot(vid):
+    return find(query("ec2", "2016-11-15", {"Action": "CreateSnapshot", "VolumeId": vid}), "snapshotId").text
+
+
+def snapshots(vid):
+    root = query("ec2", "2016-11-15", {"Action": "DescribeSnapshots", "Filter.1.Name": "volume-id", "Filter.1.Value.1": vid})
+    return sorted(find(s, "snapshotId").text for s in findall(root, "snapshotSet/item"))
+
+
 # CloudWatch, through its query protocol: XML, in a namespace that the tags carry.
 def alarms(prefix):
     out, token = {}, None
     while True:
-        form = {"Action": "DescribeAlarms", "Version": "2010-08-01", "AlarmNamePrefix": prefix}
+        form = {"Action": "DescribeAlarms", "AlarmNamePrefix": prefix}
         if token:
             form["NextToken"] = token
-        req = urllib.request.Request(
-            ENDPOINT + "/",
-            data=urllib.parse.urlencode(form).encode(),
-            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": auth("monitoring")},
-        )
-        with urllib.request.urlopen(req) as resp:
-            root = ET.fromstring(resp.read())
-
-        def find(e, path):
-            return e.find("/".join("{*}" + p for p in path.split("/")))
-
-        def findall(e, path):
-            return e.findall("/".join("{*}" + p for p in path.split("/")))
-
+        root = query("monitoring", "2010-08-01", form)
         for a in findall(root, "DescribeAlarmsResult/MetricAlarms/member"):
             out[find(a, "AlarmName").text] = {
                 "namespace": find(a, "Namespace").text,
@@ -120,6 +148,12 @@ def main(argv):
         print("\n".join(streams(argv[2])))
     elif cmd == "alarms" and len(argv) == 3:
         print(json.dumps(alarms(argv[2]), sort_keys=True))
+    elif cmd == "volume" and len(argv) == 3:
+        print(json.dumps(volume(argv[2]), sort_keys=True))
+    elif cmd == "snapshot" and len(argv) == 3:
+        print(snapshot(argv[2]))
+    elif cmd == "snapshots" and len(argv) == 3:
+        print("\n".join(snapshots(argv[2])))
     elif cmd == "names" and len(argv) == 3:
         print("\n".join(names(argv[2])))
     else:

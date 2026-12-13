@@ -1,5 +1,6 @@
 # A Ratchet Relay cluster on EC2: the names (dns), the identities (pki), the security group and
-# one ec2_node per node. Founding the cluster is a step after apply: see the README.
+# one ec2_node per node, with optional monitoring and backup. Founding the cluster is a step after
+# apply: see the README.
 
 locals {
   monitor = var.monitor_client == null ? [] : [var.monitor_client]
@@ -74,12 +75,14 @@ module "node" {
   ami_id             = var.ami_id
   data_volume        = var.data_volume
   final_snapshot     = var.final_snapshot
-  enable_ssm         = var.enable_ssm
-  node_policy_json   = module.pki.node_policy_json[each.key]
-  admin_principal    = var.admin_client == null ? "" : var.clients[var.admin_client]
-  settings           = var.settings
-  log_level          = var.log_level
-  tags               = var.tags
+
+  restore_snapshot_id = each.value.restore_snapshot_id
+  enable_ssm          = var.enable_ssm
+  node_policy_json    = module.pki.node_policy_json[each.key]
+  admin_principal     = var.admin_client == null ? "" : var.clients[var.admin_client]
+  settings            = var.settings
+  log_level           = var.log_level
+  tags                = var.tags
 
   secret_arns = merge(module.pki.node_secret_arns[each.key], {
     nodes_ca_cert   = module.pki.ca_cert_secret_arns["nodes"]
@@ -93,6 +96,21 @@ module "node" {
     metric_namespace = module.monitoring[0].metric_namespace
     policy_json      = module.monitoring[0].node_policy_json[each.key]
   } : null
+}
+
+module "backup" {
+  source = "./modules/backup"
+  count  = var.backup == null ? 0 : 1
+
+  name              = var.name
+  schedule          = var.backup.schedule
+  retain_count      = var.backup.retain_count
+  cross_region_copy = var.backup.cross_region_copy
+  kms_key_arns = compact([
+    var.data_volume.kms_key_arn,
+    try(var.backup.cross_region_copy.kms_key_arn, null),
+  ])
+  tags = var.tags
 }
 
 module "monitoring" {

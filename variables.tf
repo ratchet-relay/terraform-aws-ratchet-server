@@ -20,7 +20,8 @@ variable "nodes" {
     instance replacements either way. server_version overrides the cluster's version for one
     node, to roll an upgrade one node at a time. monitoring = false keeps one node from shipping
     its log and publishing its certificate metric while monitoring is on, to turn it on one node
-    at a time: each change replaces the node's instance.
+    at a time: each change replaces the node's instance. restore_snapshot_id restores a
+    standalone node's data volume from a snapshot: see the README.
   EOT
   type = map(object({
     subnet_id      = string
@@ -29,7 +30,19 @@ variable "nodes" {
     instance_type  = optional(string)
     server_version = optional(string)
     monitoring     = optional(bool, true)
+
+    restore_snapshot_id = optional(string)
   }))
+
+  validation {
+    condition     = alltrue([for n in values(var.nodes) : n.restore_snapshot_id == null || n.role == "standalone"])
+    error_message = "restore_snapshot_id is for a standalone node only: a clustered node restored from an older copy can lose committed entries (ratchet-server issue 138). Repair a clustered node with drop-node, a wiped data volume and add-node: see the README."
+  }
+
+  validation {
+    condition     = alltrue([for n in values(var.nodes) : n.restore_snapshot_id == null]) || var.final_snapshot
+    error_message = "restore_snapshot_id deletes the node's current data volume: turn final_snapshot on, so that a snapshot keeps it."
+  }
 
   validation {
     condition     = alltrue([for n in values(var.nodes) : n.server_version == null || can(regex(local.version_pattern, coalesce(n.server_version, "-")))])
@@ -266,6 +279,31 @@ variable "monitoring" {
     alarm_topic_arn       = optional(string)
     kms_key_arn           = optional(string)
     certificate_days_left = optional(number, 30)
+  })
+  default = null
+}
+
+# ---------------------------------------------------------------------------------------------
+# Backup
+
+variable "backup" {
+  description = <<-EOT
+    Scheduled snapshots of every node's data volume, or null for none. { schedule, retain_count,
+    cross_region_copy }: see modules/backup. By default a snapshot a day at 03:00 UTC, 14 kept.
+    Only a standalone node may be restored from one: see the README.
+  EOT
+  type = object({
+    schedule = optional(object({
+      interval_hours  = optional(number, 24)
+      start_time      = optional(string, "03:00")
+      cron_expression = optional(string)
+    }), {})
+    retain_count = optional(number, 14)
+    cross_region_copy = optional(object({
+      region      = string
+      retain_days = optional(number, 14)
+      kms_key_arn = optional(string)
+    }))
   })
   default = null
 }

@@ -255,6 +255,56 @@ run "instance_is_locked_down_and_replaced_on_change" {
   }
 }
 
+run "data_volume_is_tagged_for_the_backup" {
+  command = plan
+
+  assert {
+    condition     = aws_ebs_volume.data.tags["ratchet:volume"] == "data" && aws_ebs_volume.data.tags["ratchet:cluster"] == "orders"
+    error_message = "The data volume carries ratchet:volume = data for the backup policy."
+  }
+
+  assert {
+    condition     = !contains(keys(aws_instance.this.volume_tags), "ratchet:volume")
+    error_message = "The root volume must not carry ratchet:volume, or the backup policy would snapshot it."
+  }
+}
+
+run "standalone_node_restores_from_a_snapshot" {
+  command = plan
+
+  variables {
+    role                = "standalone"
+    restore_snapshot_id = "snap-0123456789abcdef0"
+  }
+
+  assert {
+    condition     = aws_ebs_volume.data.snapshot_id == "snap-0123456789abcdef0"
+    error_message = "restore_snapshot_id makes the data volume from the snapshot."
+  }
+}
+
+run "refuses_restoring_a_clustered_node" {
+  command = plan
+
+  variables {
+    restore_snapshot_id = "snap-0123456789abcdef0"
+  }
+
+  expect_failures = [var.restore_snapshot_id]
+}
+
+run "refuses_restoring_without_a_final_snapshot" {
+  command = plan
+
+  variables {
+    role                = "standalone"
+    restore_snapshot_id = "snap-0123456789abcdef0"
+    final_snapshot      = false
+  }
+
+  expect_failures = [var.restore_snapshot_id]
+}
+
 run "x86_type_takes_the_x86_ami" {
   command = plan
 
