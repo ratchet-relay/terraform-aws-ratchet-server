@@ -105,6 +105,15 @@ output "monitoring" {
   }
 }
 
+output "backup" {
+  description = "With backup on: { policy_id, role_arn, target_tags }. null with backup off."
+  value = var.backup == null ? null : {
+    policy_id   = module.backup[0].policy_id
+    role_arn    = module.backup[0].role_arn
+    target_tags = module.backup[0].target_tags
+  }
+}
+
 output "found_cluster" {
   description = "The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node."
   value = length(local.clustered) == 0 ? [] : concat(

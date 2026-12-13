@@ -268,6 +268,76 @@ run "three_clustered_and_a_replica" {
   }
 }
 
+run "backup_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(module.backup) == 0 && output.backup == null
+    error_message = "Backup must be off unless asked for."
+  }
+}
+
+run "backup_on" {
+  command = plan
+
+  variables {
+    backup      = { retain_count = 30, cross_region_copy = { region = "us-west-2" } }
+    data_volume = { kms_key_arn = "arn:aws:kms:us-east-1:123456789012:key/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }
+  }
+
+  assert {
+    condition     = output.backup.target_tags == { "ratchet:cluster" = "orders", "ratchet:volume" = "data" }
+    error_message = "The policy targets the cluster's data volumes."
+  }
+
+  assert {
+    condition     = module.backup[0].kms_key_arns == tolist(["arn:aws:kms:us-east-1:123456789012:key/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
+    error_message = "The role gets the data volumes' key; a copy with no key of its own adds none."
+  }
+}
+
+run "standalone_node_restores" {
+  command = plan
+
+  variables {
+    nodes = {
+      solo = { subnet_id = "subnet-0123456789abcdef0", role = "standalone", restore_snapshot_id = "snap-0123456789abcdef0" }
+    }
+  }
+
+  assert {
+    condition     = length(module.node) == 1
+    error_message = "A standalone node may be restored from a snapshot."
+  }
+}
+
+run "refuses_restoring_without_a_final_snapshot" {
+  command = plan
+
+  variables {
+    final_snapshot = false
+    nodes = {
+      solo = { subnet_id = "subnet-0123456789abcdef0", role = "standalone", restore_snapshot_id = "snap-0123456789abcdef0" }
+    }
+  }
+
+  expect_failures = [var.nodes]
+}
+
+run "refuses_restoring_a_clustered_node" {
+  command = plan
+
+  variables {
+    nodes = {
+      ratchet-0 = { subnet_id = "subnet-0aaaaaaaaaaaaaaaa", restore_snapshot_id = "snap-0123456789abcdef0" }
+      ratchet-1 = { subnet_id = "subnet-0bbbbbbbbbbbbbbbb" }
+      ratchet-2 = { subnet_id = "subnet-0cccccccccccccccc" }
+    }
+  }
+
+  expect_failures = [var.nodes]
+}
+
 run "refuses_two_clustered_nodes" {
   command = plan
 

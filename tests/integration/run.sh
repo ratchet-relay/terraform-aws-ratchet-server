@@ -7,6 +7,7 @@
 #   MOTO_ENDPOINT   moto's address (default http://127.0.0.1:5055)
 #   PROVIDER_PINS   latest (default) or minimum: pin each provider to the lowest version that the
 #                   modules of each fixture allow, with tests/integration/minimum_versions.py
+#   TESTS           the tests to run, by function name (default: all), such as TESTS=test_restore
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -417,6 +418,21 @@ plan_changes_only() {
 	fi
 }
 
+# destroy_nodes ARGS...: destroy a fixture with EC2 nodes. moto keeps a terminated instance's
+# primary interface attached and refuses to detach it, so the interfaces cannot be destroyed:
+# drop them from the state when that is the only error.
+destroy_nodes() {
+	if ! tf destroy -auto-approve -no-color "$@" >"$WORK/destroy.log" 2>&1; then
+		if [ "$(grep -c '^Error: ' "$WORK/destroy.log")" != "$(grep -c '^Error: detaching EC2 Network Interface' "$WORK/destroy.log")" ] ||
+			! grep -q 'device index 0 and networkCard index 0 cannot be detached' "$WORK/destroy.log"; then
+			cat "$WORK/destroy.log"
+			return 1
+		fi
+		tf state list | grep 'aws_network_interface\.this$' | while read -r a; do tf state rm "$a" >/dev/null; done
+	fi
+	destroy "$@"
+}
+
 # json_get JSON PYTHON-EXPRESSION: print the expression of the parsed JSON, named c.
 json_get() {
 	python3 -I -c 'import json, sys; c = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2"
@@ -522,17 +538,35 @@ test_ec2_cluster() {
 	replaced_only "$before" "$after" replica-0 && ok "turning on a held-back node's monitoring replaces that node alone" || fail "after replica-0's monitoring: $before => $after"
 	check_monitoring "$after" ratchet-0 ratchet-1 ratchet-2 replica-0
 
-	# moto keeps a terminated instance's primary interface attached and refuses to detach it, so
-	# the interfaces cannot be destroyed: drop them from the state when that is the only error.
-	if ! tf destroy -auto-approve -no-color -var "server_version=$v2" -var replica_monitoring=true >"$WORK/destroy.log" 2>&1; then
-		if [ "$(grep -c '^Error: ' "$WORK/destroy.log")" != "$(grep -c '^Error: detaching EC2 Network Interface' "$WORK/destroy.log")" ] ||
-			! grep -q 'device index 0 and networkCard index 0 cannot be detached' "$WORK/destroy.log"; then
-			cat "$WORK/destroy.log"
-			return 1
-		fi
-		tf state list | grep 'aws_network_interface\.this$' | while read -r a; do tf state rm "$a" >/dev/null; done
-	fi
-	destroy -var "server_version=$v2" -var replica_monitoring=true || return 1
+	destroy_nodes -var "server_version=$v2" -var replica_monitoring=true || return 1
+}
+
+# restore: a standalone node's data volume restored from a snapshot of it.
+test_restore() {
+	start restore || return 1
+	apply || return 1
+	local before after v1 v2 snap
+	before=$(tf output -json node)
+	v1=$(json_get "$before" 'c["data_volume_ids"]["solo"]')
+	[ "$(json_get "$(moto volume "$v1")" 'c["tags"].get("ratchet:volume")')" = data ] &&
+		ok "the data volume is tagged ratchet:volume = data, for the backup policy" || fail "data volume tags: $(moto volume "$v1")"
+
+	snap=$(moto snapshot "$v1") || return 1
+	apply -var "restore_snapshot_id=$snap" || return 1
+	after=$(tf output -json node)
+	v2=$(json_get "$after" 'c["data_volume_ids"]["solo"]')
+	[ "$v2" != "$v1" ] && [ "$(json_get "$(moto volume "$v2")" 'c["snapshot_id"]')" = "$snap" ] &&
+		ok "the restore makes a new data volume from the snapshot" || fail "after the restore: $v1 => $v2, $(moto volume "$v2")"
+	[ "$(json_get "$before" 'c["instance_ids"]["solo"]')" != "$(json_get "$after" 'c["instance_ids"]["solo"]')" ] &&
+		[ "$(json_get "$before" 'c["private_ips"]["solo"]')" = "$(json_get "$after" 'c["private_ips"]["solo"]')" ] &&
+		ok "the restore replaces the instance, and the node keeps its address" || fail "after the restore: $before => $after"
+	grep -qvxF "$snap" <<<"$(moto snapshots "$v1")" &&
+		ok "the replaced volume left its final snapshot" || fail "snapshots of $v1: $(moto snapshots "$v1" | tr '\n' ' ')"
+
+	# Dropping restore_snapshot_id once applied changes nothing.
+	plan_changes_only -- \
+		'module.solo.module.security_groups.aws_vpc_security_group_ingress_rule.peers'
+	destroy_nodes || return 1
 }
 
 command -v terraform >/dev/null || { echo "terraform not found" >&2; exit 2; }
@@ -540,7 +574,7 @@ command -v openssl >/dev/null || { echo "openssl not found" >&2; exit 2; }
 moto reset || { echo "moto does not answer at $MOTO_ENDPOINT" >&2; exit 2; }
 terraform version | head -1
 
-for t in test_pki_generated test_pki_brought_ca test_pki_offline test_wiring test_ec2_cluster; do
+for t in ${TESTS:-test_pki_generated test_pki_brought_ca test_pki_offline test_wiring test_ec2_cluster test_restore}; do
 	if ! "$t"; then
 		fail "$t stopped early"
 	fi

@@ -106,8 +106,12 @@ resource "aws_network_interface" "this" {
   tags            = merge(local.tags, { Name = var.host })
 }
 
+# ratchet:volume = data marks it for the backup module's snapshots, which leave the root volume
+# out. restore_snapshot_id makes a new volume from a snapshot, which replaces this one and the
+# instance; once applied, dropping it changes nothing.
 resource "aws_ebs_volume" "data" {
   availability_zone = local.zone
+  snapshot_id       = var.restore_snapshot_id
   size              = var.data_volume.size_gib
   type              = var.data_volume.type
   iops              = contains(["gp3", "io1", "io2"], var.data_volume.type) ? var.data_volume.iops : null
@@ -115,7 +119,7 @@ resource "aws_ebs_volume" "data" {
   encrypted         = true
   kms_key_id        = var.data_volume.kms_key_arn
   final_snapshot    = var.final_snapshot
-  tags              = merge(local.tags, { Name = "${var.host} data" })
+  tags              = merge(local.tags, { Name = "${var.host} data", "ratchet:volume" = "data" })
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -200,7 +204,11 @@ resource "aws_instance" "this" {
 
   lifecycle {
     # A newer AMI must not replace a running node. The next replacement takes it.
-    ignore_changes = [ami]
+    # volume_tags tag the root volume at launch, when it is the only volume. Afterwards the
+    # provider reads them from every attached volume, the data volume too, and an update would
+    # strip the data volume's own tags, ratchet:volume among them, which the backup policy
+    # selects by. New tags reach the root volume when the instance is next replaced.
+    ignore_changes = [ami, volume_tags]
   }
 
   depends_on = [aws_iam_role_policy.secrets, aws_iam_role_policy.monitoring]

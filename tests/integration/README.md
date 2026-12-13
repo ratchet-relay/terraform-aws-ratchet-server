@@ -10,6 +10,7 @@ AWS APIs, and check what they made. No AWS account is needed.
 | `pki_offline` | Both CAs offline, their keys kept by the test, which signs the CSRs as `rr_certgen` does. Before signing: no CA key secret, a key and no certificate for each node, `null` end dates, a clean second plan. After: every certificate verifies, matches its key and has the right URI SAN and EKU, with nothing left to sign. Then the renewal window lists stored certificates again; a certificate for another node's key is not stored; and `key_version = 2` lists every path again while the old certificates stay in their secrets, until the new ones are signed and stored. No private key, CA key included, in the state. |
 | `wiring` | `dns` names → `pki` → stand-in instances → `dns` records, with no dependency cycle; a zone and a KMS key made in the same apply; an existing zone of another name is refused. |
 | `ec2_cluster` | The root module: three clustered nodes in three zones and a read replica. Endpoints, a fixed IP, the founding commands, `rr.conf` (and `rrd --check` on it when `rrd` is on the `PATH`), a clean second plan, and the image of `server_version`, and a rolling upgrade: one node's own version, then the cluster's, each replacing only its instances while every node keeps its IP and data volume. Monitoring, with the replica held back: a log stream for each reporting node, status check alarms on each node's current instance (also after the replacements), a certificate alarm for each reporting node, every alarm notifying the topic; then turning on the replica's monitoring replaces the replica alone. |
+| `restore` | A standalone node restored from a snapshot of its data volume: the volume carries `ratchet:volume = data`; the restore makes a new volume from the snapshot, replaces the instance, keeps the node's address, and leaves a final snapshot of the old volume; dropping `restore_snapshot_id` afterwards changes nothing. |
 
 Each fixture is destroyed at the end, which tests the destroy path too.
 
@@ -20,6 +21,7 @@ docker run -d --rm --name moto -p 5055:5000 -e MOTO_IAM_LOAD_MANAGED_POLICIES=tr
 	motoserver/moto:5.2.7
 tests/integration/run.sh                          # the latest provider versions
 PROVIDER_PINS=minimum tests/integration/run.sh    # the lowest versions the modules allow
+TESTS=test_restore tests/integration/run.sh       # one test, by its function name
 docker stop moto
 ```
 
@@ -44,6 +46,7 @@ Python packages.
 - It does not enforce IAM, so `node_policy_json` is not tested here.
 - It does not keep a hosted zone's VPC association, so `wiring` skips the second-plan check.
 - It does not boot instances, so no log reaches CloudWatch and no node publishes its metric.
+- It has no Data Lifecycle Manager, so the backup policy is tested by plan only.
 
 These need a real AWS account; see the plan for nightly tests in the root README.
 

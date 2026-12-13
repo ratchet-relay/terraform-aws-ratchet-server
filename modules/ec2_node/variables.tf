@@ -111,6 +111,35 @@ variable "data_volume" {
   nullable = false
 }
 
+variable "restore_snapshot_id" {
+  description = <<-EOT
+    Snapshot of a data volume to restore, such as one from the backup module. Setting it replaces
+    the data volume with one made from the snapshot, and the instance with it. The old volume is
+    deleted after its final snapshot, so final_snapshot must be on. Once applied, it can be dropped:
+    that changes nothing. Restore a standalone node only: a clustered node restored from an older
+    copy can lose committed entries (see the backup module).
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.restore_snapshot_id == null || can(regex("^snap-[0-9a-f]{8,17}$", coalesce(var.restore_snapshot_id, "-")))
+    error_message = "restore_snapshot_id must be a snapshot id: snap- and 8 or 17 hex digits."
+  }
+
+  # The server does not notice a copy rolled back in time: see ratchet-server issue 138.
+  validation {
+    condition     = var.restore_snapshot_id == null || var.role == "standalone"
+    error_message = "restore_snapshot_id is for a standalone node only. Repair a clustered node with rr_cluster drop-node, a wiped data volume and add-node: see the backup module's README."
+  }
+
+  # The restore deletes the volume it replaces: its final snapshot is the only copy of today's data.
+  validation {
+    condition     = var.restore_snapshot_id == null || var.final_snapshot
+    error_message = "restore_snapshot_id deletes the current data volume: turn final_snapshot on, so that a snapshot keeps it."
+  }
+}
+
 variable "final_snapshot" {
   description = "Take a snapshot of the data volume when it is destroyed."
   type        = bool

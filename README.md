@@ -19,8 +19,9 @@ AWS, on EC2 or on EKS.
 | `modules/security_groups` | Port 7443 between nodes and from clients | written |
 | `modules/ec2_node` | One node: instance, its own network interface and EBS data volume, IAM role, the server image under systemd | written |
 | `modules/monitoring` | The server log in CloudWatch Logs, alarms on each node's status checks and certificates, an SNS topic | written |
+| `modules/backup` | Scheduled snapshots of every node's data volume (Data Lifecycle Manager) | written |
 | `modules/eks` | The AWS side of an EKS install (IRSA roles, storage class), and the Helm chart | stub |
-| root module | An EC2 cluster: `pki`, `dns`, `security_groups`, one `ec2_node` for each node, and optionally `monitoring` | written |
+| root module | An EC2 cluster: `pki`, `dns`, `security_groups`, one `ec2_node` for each node, and optionally `monitoring` and `backup` | written |
 | `examples/ec2-standalone`, `examples/ec2-three-node` | The root module, one node or three | written |
 | `examples/eks-three-node` | | stub |
 
@@ -127,6 +128,23 @@ as a new `server_version` does. To roll it instead, turn it on with every node h
 `monitoring = false` from one node at a time, waiting for `rr_cluster list-nodes` to show it
 healthy before the next. A held-back node keeps its status check alarms.
 
+**Backups.** `backup = {}` turns on [modules/backup](modules/backup/README.md): a snapshot of
+every node's data volume each day at 03:00 UTC, 14 kept, by default. Set `schedule`,
+`retain_count` and `cross_region_copy` to change that. A snapshot is crash-consistent, and is
+encrypted like its volume.
+
+What a snapshot can restore depends on the role:
+
+- **A standalone node** can be restored from one: set `restore_snapshot_id` on the node and
+  apply, with `final_snapshot` on. The current data volume is deleted after its final snapshot,
+  and the instance is replaced. Clients then see the data go back to the snapshot, so read
+  [the backup module](modules/backup/README.md#what-a-snapshot-is-good-for) first.
+- **A clustered node** must not be restored from a snapshot, and the module refuses it. The
+  server does not detect a node rolled back in time, which can lose committed entries
+  ([ratchet-server issue 138](https://github.com/ratchet-relay/ratchet-server/issues/138)).
+  Repair one from its peers: `rr_cluster drop-node`, wipe its data, start it, `add-node`.
+- **A whole cluster** can't be restored from snapshots either, until that issue is fixed.
+
 ## Design rules
 
 - **A node's identity is its `host:port`.** The node id is a hash of the address in the node's
@@ -139,8 +157,9 @@ healthy before the next. A held-back node keeps its status check alarms.
   `ratchet` and the cluster `name`: secrets under `ratchet/<name>/` (`ca/`, `node/`, `client/`),
   the KMS aliases `alias/ratchet-<name>` and `alias/ratchet-<name>-monitoring`, the security
   group `ratchet-<name>-node`, IAM roles and instance profiles `ratchet-node-*`, the log group
-  `/ratchet/<name>`, the topic `ratchet-<name>-alarms`, alarms `ratchet-<name>-<node>-*`, and the
-  tags `ratchet:cluster` and `ratchet:node`. The
+  `/ratchet/<name>`, the topic `ratchet-<name>-alarms`, alarms `ratchet-<name>-<node>-*`, the
+  backup role `ratchet-backup-*`, and the tags `ratchet:cluster`, `ratchet:node`, `ratchet:volume`
+  and `ratchet:snapshot`. The
   ratchet-ui module uses the same cluster name with a `ui` segment in every name it makes
   (`ratchet/<name>/ui/`, `ratchet-<name>-ui`, `ratchet:ui`), so nothing in this module may take a
   name with that segment.
@@ -157,8 +176,8 @@ healthy before the next. A held-back node keeps its status check alarms.
 | Layer | What | When |
 |-------|------|------|
 | Static | `terraform fmt` and `validate`, tflint (with the AWS rules), trivy, terraform-docs up to date | every push and pull request (`checks.yml`) |
-| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, alarms, IAM statements, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap, and its `ratchet-fetch` and `ratchet-cert-metric` run in an Amazon Linux 2023 container | every push and pull request (`checks.yml`) |
-| Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs, the state, and a whole EC2 cluster | merge queue, or by hand (`integration.yml`) |
+| Unit | `terraform test`, offline, in `tests` and `modules/*/tests`: names, wiring, `rr.conf`, alarms, the backup policy, IAM statements, inputs that must be refused, no key through a stored attribute; shellcheck of the rendered node bootstrap, and its `ratchet-fetch` and `ratchet-cert-metric` run in an Amazon Linux 2023 container | every push and pull request (`checks.yml`) |
+| Integration | [`tests/integration`](tests/integration/README.md): apply against moto, then check certificates, keys, KEKs, the state, a whole EC2 cluster, and a standalone node restored from a snapshot | merge queue, or by hand (`integration.yml`) |
 | Versions | the integration tests again, at the lowest Terraform and provider versions the modules allow | merge queue, or by hand (`integration.yml`) |
 
 Planned: a nightly run in a real AWS account that applies `examples/ec2-standalone`, checks the
@@ -182,6 +201,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| backup | ./modules/backup | n/a |
 | dns | ./modules/dns | n/a |
 | monitoring | ./modules/monitoring | n/a |
 | node | ./modules/ec2_node | n/a |
@@ -195,13 +215,14 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
 | name | Name of the cluster. It prefixes the secrets (`ratchet/<name>`), the KMS alias and the security group. | `string` | n/a | yes |
 | node\_ca | The CA of the node certificates: { generate = true }; { cert\_pem, key\_secret\_arn } of your own; or { cert\_pem, offline = true }, which keeps the CA key out of AWS and signs through signed\_certificates. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
-| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. monitoring = false keeps one node from shipping its log and publishing its certificate metric while monitoring is on, to turn it on one node at a time: each change replaces the node's instance. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) monitoring = optional(bool, true) }))``` | n/a | yes |
+| nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. monitoring = false keeps one node from shipping its log and publishing its certificate metric while monitoring is on, to turn it on one node at a time: each change replaces the node's instance. restore\_snapshot\_id restores a standalone node's data volume from a snapshot: see the README. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) monitoring = optional(bool, true) restore_snapshot_id = optional(string) }))``` | n/a | yes |
 | server\_version | Version of Ratchet Relay Server to run, such as 0.1.0 or v0.1.0-rc.1: a release tag, with or without its v. Every node runs `<image_repository>:v<version>`. A change replaces every instance that names no version of its own: see the README before an upgrade. | `string` | n/a | yes |
 | trust\_domain | SPIFFE trust domain of the cluster: node IDs are `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
 | vpc\_id | VPC of the nodes. The private hosted zone is associated with it. | `string` | n/a | yes |
 | zone\_name | Private hosted zone of the node names, for example ratchet.internal. | `string` | n/a | yes |
 | admin\_client | Name of a client in clients that may create topics and set ACLs while no ACL rule exists (admin\_principal), and that founds the cluster. null: none. | `string` | `null` | no |
 | ami\_id | AMI of the nodes, or null for the latest Amazon Linux 2023 of each instance's architecture. | `string` | `null` | no |
+| backup | Scheduled snapshots of every node's data volume, or null for none. { schedule, retain\_count, cross\_region\_copy }: see modules/backup. By default a snapshot a day at 03:00 UTC, 14 kept. Only a standalone node may be restored from one: see the README. | ```object({ schedule = optional(object({ interval_hours = optional(number, 24) start_time = optional(string, "03:00") cron_expression = optional(string) }), {}) retain_count = optional(number, 14) cross_region_copy = optional(object({ region = string retain_days = optional(number, 14) kms_key_arn = optional(string) })) })``` | `null` | no |
 | ca\_key\_readers | IAM roles and users, besides the caller, that may read a generated CA key. | `list(string)` | `[]` | no |
 | client\_cidr\_blocks | IPv4 CIDR blocks of the clients. Each client must reach every node. | `list(string)` | `[]` | no |
 | client\_security\_group\_ids | Security groups of the clients. | `list(string)` | `[]` | no |
@@ -229,6 +250,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 
 | Name | Description |
 | ---- | ----------- |
+| backup | With backup on: { policy\_id, role\_arn, target\_tags }. null with backup off. |
 | certificate\_expiry | End date of each certificate (RFC 3339), by its path under secret\_name\_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. See the README on renewal. |
 | certificate\_requests | Under an offline CA, by path (node/<name>, client/<name>): { csr\_pem, uri, ca, command }, to sign where the CA key lives. See the pki module. |
 | certificates\_to\_sign | Paths under an offline CA to sign and give back in signed\_certificates: new or rekeyed, or due for renewal. A node in it cannot start until its certificate is applied. |
