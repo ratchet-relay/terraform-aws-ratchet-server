@@ -5,7 +5,8 @@ name: Integration
 #
 # On a pull request the matrix is skipped, and "integration result" passes: make only that job a
 # required check. A skipped matrix job reports under an unexpanded name, so it can never satisfy
-# a required check itself.
+# a required check itself. The matrix is skipped too when a change touches only Markdown files
+# and .github/ outside .github/workflows/ and .github/scripts/, in the merge queue as well.
 on:
   pull_request:
   merge_group:
@@ -22,9 +23,29 @@ env:
   TERRAFORM_LATEST: 1.17.3
 
 jobs:
+  changes:
+    name: changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Does the change touch code, CI or a README?
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.event.after }}
+        run: .github/scripts/code_changed.sh
+
   integration:
     name: integration (${{ matrix.versions }})
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -76,17 +97,20 @@ jobs:
   result:
     name: integration result
     if: always()
-    needs: integration
+    needs: [changes, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Pass when skipped on a pull request, else only on success
+      - name: Pass when skipped on a pull request or for a docs-only change, else only on success
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESULT: ${{ needs.integration.result }}
           EVENT: ${{ github.event_name }}
         run: |
-          echo "integration: $RESULT ($EVENT)"
-          if [ "$EVENT" = pull_request ] && [ "$RESULT" = skipped ]; then
+          echo "changed files: $CHANGES (code=$CODE), integration: $RESULT ($EVENT)"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$CODE" = false ]; }; then
             exit 0
           fi
           [ "$RESULT" = success ]
