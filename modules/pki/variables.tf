@@ -93,18 +93,25 @@ variable "node_ca" {
     { generate = true } makes the CA here, for tests and trials: its key lives in Secrets
     Manager, and whoever can read it can join the cluster as any node.
     { cert_pem, key_secret_arn } brings a CA: its PEM certificate, and the ARN of a secret that
-    holds its PEM private key. It should allow no intermediate CA below it (pathlen:0).
+    holds its PEM private key. { cert_pem, offline = true } keeps the CA key out of AWS: the
+    module outputs a CSR for each node, you sign it where the key lives, and give the
+    certificate back in signed_certificates. For production. A brought or offline CA should
+    allow no intermediate CA below it (pathlen:0).
   EOT
   type = object({
     generate       = optional(bool, false)
     cert_pem       = optional(string)
     key_secret_arn = optional(string)
+    offline        = optional(bool, false)
   })
   nullable = false
 
   validation {
-    condition     = var.node_ca.generate ? (var.node_ca.cert_pem == null && var.node_ca.key_secret_arn == null) : (var.node_ca.cert_pem != null && var.node_ca.key_secret_arn != null)
-    error_message = "node_ca needs either generate = true, or both cert_pem and key_secret_arn."
+    condition = (
+      (var.node_ca.generate ? 1 : 0) + (var.node_ca.key_secret_arn != null ? 1 : 0) + (var.node_ca.offline ? 1 : 0) == 1 &&
+      (var.node_ca.cert_pem == null) == var.node_ca.generate
+    )
+    error_message = "node_ca needs exactly one of: generate = true; cert_pem and key_secret_arn; cert_pem and offline = true."
   }
 }
 
@@ -113,18 +120,51 @@ variable "client_ca" {
     The CA that signs client certificates (tls_ca). There is no default: choose one, as for
     node_ca. { generate = true } makes the CA here, for tests and trials: whoever can read its
     key can make any client identity, admin included. A brought CA must be another CA than
-    node_ca, and should allow one intermediate (pathlen:1) for rr_certgen intermediate.
+    node_ca, and should allow one intermediate (pathlen:1) for rr_certgen intermediate. With
+    { cert_pem, offline = true } the module never holds the key, as for node_ca.
   EOT
   type = object({
     generate       = optional(bool, false)
     cert_pem       = optional(string)
     key_secret_arn = optional(string)
+    offline        = optional(bool, false)
   })
   nullable = false
 
   validation {
-    condition     = var.client_ca.generate ? (var.client_ca.cert_pem == null && var.client_ca.key_secret_arn == null) : (var.client_ca.cert_pem != null && var.client_ca.key_secret_arn != null)
-    error_message = "client_ca needs either generate = true, or both cert_pem and key_secret_arn."
+    condition = (
+      (var.client_ca.generate ? 1 : 0) + (var.client_ca.key_secret_arn != null ? 1 : 0) + (var.client_ca.offline ? 1 : 0) == 1 &&
+      (var.client_ca.cert_pem == null) == var.client_ca.generate
+    )
+    error_message = "client_ca needs exactly one of: generate = true; cert_pem and key_secret_arn; cert_pem and offline = true."
+  }
+}
+
+variable "signed_certificates" {
+  description = <<-EOT
+    Certificates signed offline, for the nodes and clients under an offline CA: a map of PEM by
+    path, node/<name> or client/<name>, the keys of certificate_requests. The PEM may hold the
+    chain after the certificate; the chain must end at the CA of that path. A certificate is
+    stored only if it holds the public key of its current CSR; until then its path is in
+    certificates_to_sign. See the README.
+  EOT
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for k in keys(var.signed_certificates) : (
+        (startswith(k, "node/") && contains(keys(var.nodes), trimprefix(k, "node/")) && var.node_ca.offline) ||
+        (startswith(k, "client/") && contains(keys(var.clients), trimprefix(k, "client/")) && var.client_ca.offline)
+      )
+    ])
+    error_message = "Each key of signed_certificates must be node/<name> of a node, with node_ca offline, or client/<name> of a client, with client_ca offline."
+  }
+
+  validation {
+    condition     = alltrue([for pem in values(var.signed_certificates) : length(regexall("-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----", pem)) > 0])
+    error_message = "Each value of signed_certificates must hold a PEM certificate."
   }
 }
 
@@ -150,19 +190,19 @@ variable "ca_validity_hours" {
 }
 
 variable "cert_validity_hours" {
-  description = "Lifetime of node and client certificates."
+  description = "Lifetime of node and client certificates. Under an offline CA, the CA that signs sets it; the rr_certgen command in certificate_requests asks for this many hours, in whole days."
   type        = number
   default     = 8760
 }
 
 variable "cert_early_renewal_hours" {
-  description = "Renew a certificate this long before it expires, on the next apply: run one apply in this window. The key stays the same. A running node reads the new certificate when its server restarts (see the README)."
+  description = "Renew a certificate this long before it expires, on the next apply: run one apply in this window. The key stays the same. Under an offline CA, the certificate is listed in certificates_to_sign from then on instead. A running node reads the new certificate when its server restarts (see the README)."
   type        = number
   default     = 720
 }
 
 variable "key_version" {
-  description = "Version of the node and client private keys. Raise it to make new keys and certificates for all of them on the next apply."
+  description = "Version of the node and client private keys. Raise it to make new keys and certificates for all of them on the next apply. Under an offline CA, the certificates must then be signed again: see the README."
   type        = number
   default     = 1
 }

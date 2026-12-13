@@ -95,6 +95,13 @@ old ones end, restart one node at a time through Session Manager with
 the node CA or the client CA. `certificate_expiry` gives every certificate's end date. Alarm on
 them. This module never renews a CA.
 
+**CA keys off AWS.** With `node_ca` and `client_ca` set to `{ cert_pem, offline = true }`, the CA
+keys never reach AWS. An apply makes each new node's and client's key and a CSR; you sign the
+CSRs from `certificate_requests` where the CA keys live, and apply again with the certificates in
+`signed_certificates`. Renewal works the same way: `certificates_to_sign` lists what is new or
+due. A new node cannot start before its certificate is applied. See
+[modules/pki](modules/pki/README.md#offline--cert_pem-offline--true--for-production).
+
 ## Design rules
 
 - **A node's identity is its `host:port`.** The node id is a hash of the address in the node's
@@ -157,9 +164,9 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| client\_ca | The CA of the client certificates, as node\_ca. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
 | name | Name of the cluster. It prefixes the secrets (`ratchet/<name>`), the KMS alias and the security group. | `string` | n/a | yes |
-| node\_ca | The CA of the node certificates: { generate = true }, or { cert\_pem, key\_secret\_arn } of your own. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) })``` | n/a | yes |
+| node\_ca | The CA of the node certificates: { generate = true }; { cert\_pem, key\_secret\_arn } of your own; or { cert\_pem, offline = true }, which keeps the CA key out of AWS and signs through signed\_certificates. See the pki module. | ```object({ generate = optional(bool, false) cert_pem = optional(string) key_secret_arn = optional(string) offline = optional(bool, false) })``` | n/a | yes |
 | nodes | The nodes, by name. The name is the node's host in the zone: `<name>.<zone_name>`. One node with role standalone, or 3 to 16 clustered nodes plus any read replicas. Spread the clustered nodes over availability zones: each subnet's zone is the node's zone in rr.conf. private\_ip fixes the node's address; by default it takes one from the subnet, and keeps it across instance replacements either way. server\_version overrides the cluster's version for one node, to roll an upgrade one node at a time. | ```map(object({ subnet_id = string role = optional(string, "clustered") private_ip = optional(string) instance_type = optional(string) server_version = optional(string) }))``` | n/a | yes |
 | server\_version | Version of Ratchet Relay Server to run, such as 0.1.0 or v0.1.0-rc.1: a release tag, with or without its v. Every node runs `<image_repository>:v<version>`. A change replaces every instance that names no version of its own: see the README before an upgrade. | `string` | n/a | yes |
 | trust\_domain | SPIFFE trust domain of the cluster: node IDs are `spiffe://<trust_domain>/node/<host>:<port>`. | `string` | n/a | yes |
@@ -185,6 +192,7 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | port | Port of every node (listen\_port). Peers and clients both use it. | `number` | `7443` | no |
 | recovery\_window\_in\_days | Recovery window of a deleted secret: 0, or 7 to 30. | `number` | `30` | no |
 | settings | More rr.conf settings for every node, by section. See the ec2\_node module. | `map(map(string))` | `{}` | no |
+| signed\_certificates | Under an offline CA: the certificates you signed from certificate\_requests, as PEM by path (node/<name>, client/<name>). See the pki module. | `map(string)` | `{}` | no |
 | tags | Tags for every resource. | `map(string)` | `{}` | no |
 | zone\_id | Existing private hosted zone named zone\_name, when create\_zone is false. | `string` | `null` | no |
 
@@ -193,6 +201,8 @@ To update it: `terraform-docs --config .terraform-docs.yml modules/<name>`.
 | Name | Description |
 | ---- | ----------- |
 | certificate\_expiry | End date of each certificate (RFC 3339), by its path under secret\_name\_prefix: ca/nodes, ca/clients, node/<name> and client/<name>. See the README on renewal. |
+| certificate\_requests | Under an offline CA, by path (node/<name>, client/<name>): { csr\_pem, uri, ca, command }, to sign where the CA key lives. See the pki module. |
+| certificates\_to\_sign | Paths under an offline CA to sign and give back in signed\_certificates: new or rekeyed, or due for renewal. A node in it cannot start until its certificate is applied. |
 | client\_ca\_cert\_pem | Certificate of the client CA. |
 | client\_secret\_arns | Secrets of each client's cert and key, by client name. |
 | data\_volume\_ids | EBS data volume of each node, by node name. It outlives the instance. |

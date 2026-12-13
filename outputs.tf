@@ -84,6 +84,16 @@ output "node_certificate_expiry" {
   value       = module.pki.node_certificate_expiry
 }
 
+output "certificate_requests" {
+  description = "Under an offline CA, by path (node/<name>, client/<name>): { csr_pem, uri, ca, command }, to sign where the CA key lives. See the pki module."
+  value       = module.pki.certificate_requests
+}
+
+output "certificates_to_sign" {
+  description = "Paths under an offline CA to sign and give back in signed_certificates: new or rekeyed, or due for renewal. A node in it cannot start until its certificate is applied."
+  value       = module.pki.certificates_to_sign
+}
+
 output "found_cluster" {
   description = "The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node."
   value = length(local.clustered) == 0 ? [] : concat(

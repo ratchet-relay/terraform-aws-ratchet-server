@@ -4,6 +4,11 @@
 # written to its secret with a write-only argument, and read back from the secret, ephemerally,
 # to sign. Signing with the stored key, never the freshly made one, means a certificate always
 # matches the key in its secret, even when an apply stops halfway.
+#
+# A CA has one of three modes. Generated: the module makes it and keeps its key in Secrets
+# Manager. Brought: its key is in a secret the caller made. Offline: the module never holds its
+# key; it outputs a CSR for each node or client under it, and stores the certificate that the
+# caller signed and gave back in signed_certificates.
 
 data "aws_region" "current" {}
 
@@ -18,22 +23,25 @@ locals {
   # The node CA allows no intermediate. The client CA allows one, for rr_certgen intermediate.
   cas = {
     nodes = {
-      given   = var.node_ca.generate ? null : { cert_pem = var.node_ca.cert_pem, key_secret_arn = var.node_ca.key_secret_arn }
+      config  = var.node_ca
       cn      = "rr node ca ${var.name}"
       pathlen = 0
     }
     clients = {
-      given   = var.client_ca.generate ? null : { cert_pem = var.client_ca.cert_pem, key_secret_arn = var.client_ca.key_secret_arn }
+      config  = var.client_ca
       cn      = "rr client ca ${var.name}"
       pathlen = 1
     }
   }
-  generated_cas = { for k, ca in local.cas : k => ca if ca.given == null }
+  generated_cas = { for k, ca in local.cas : k => ca if ca.config.generate }
+  # The CAs whose key the module reads to sign: generated and brought, never offline.
+  signing_cas = { for k, ca in local.cas : k => ca if !ca.config.offline }
 
   # Every certificate below a CA, keyed by its secret path.
   leaves = merge(
     {
       for k, host in var.nodes : "node/${k}" => {
+        name = k
         ca   = "nodes"
         uri  = local.node_ids[k]
         cn   = "rr node ${host}"
@@ -42,6 +50,7 @@ locals {
     },
     {
       for k, id in var.clients : "client/${k}" => {
+        name = k
         ca   = "clients"
         uri  = id
         cn   = "rr client ${k}"
@@ -49,6 +58,8 @@ locals {
       }
     },
   )
+  signed_leaves  = { for k, l in local.leaves : k => l if !local.cas[l.ca].config.offline }
+  offline_leaves = { for k, l in local.leaves : k => l if local.cas[l.ca].config.offline }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -71,8 +82,8 @@ resource "aws_kms_alias" "this" {
 }
 
 # ---------------------------------------------------------------------------------------------
-# CAs. A CA made here has its key only in Secrets Manager; a given CA has its key in the given
-# secret. Either way, signing reads the key from the secret.
+# CAs. A CA made here has its key only in Secrets Manager; a brought CA has its key in the given
+# secret. Either way, signing reads the key from the secret. An offline CA has no key here.
 
 ephemeral "tls_private_key" "ca" {
   for_each = local.generated_cas
@@ -154,13 +165,13 @@ resource "aws_secretsmanager_secret_version" "ca_key" {
 
 locals {
   ca_key_refs = merge(
-    { for k, ca in local.cas : k => { secret_id = ca.given.key_secret_arn, version_id = null } if ca.given != null },
+    { for k, ca in local.cas : k => { secret_id = ca.config.key_secret_arn, version_id = null } if ca.config.key_secret_arn != null },
     { for k, v in aws_secretsmanager_secret_version.ca_key : k => { secret_id = v.secret_id, version_id = v.version_id } },
   )
 }
 
 ephemeral "aws_secretsmanager_secret_version" "ca_key" {
-  for_each = local.cas
+  for_each = local.signing_cas
 
   secret_id  = local.ca_key_refs[each.key].secret_id
   version_id = local.ca_key_refs[each.key].version_id
@@ -189,7 +200,7 @@ resource "tls_self_signed_cert" "ca" {
 
 locals {
   ca_cert_pem = merge(
-    { for k, ca in local.cas : k => ca.given.cert_pem if ca.given != null },
+    { for k, ca in local.cas : k => ca.config.cert_pem if !ca.config.generate },
     { for k, c in tls_self_signed_cert.ca : k => c.cert_pem },
   )
 }
@@ -265,7 +276,7 @@ resource "tls_cert_request" "leaf" {
 }
 
 resource "tls_locally_signed_cert" "leaf" {
-  for_each = local.leaves
+  for_each = local.signed_leaves
 
   cert_request_pem              = tls_cert_request.leaf[each.key].cert_request_pem
   ca_cert_pem                   = local.ca_cert_pem[each.value.ca]
@@ -289,10 +300,118 @@ resource "aws_secretsmanager_secret" "leaf_cert" {
 }
 
 resource "aws_secretsmanager_secret_version" "leaf_cert" {
-  for_each = local.leaves
+  for_each = local.leaf_cert_pem
 
   secret_id     = aws_secretsmanager_secret.leaf_cert[each.key].id
-  secret_string = tls_locally_signed_cert.leaf[each.key].cert_pem
+  secret_string = each.value
+}
+
+# ---------------------------------------------------------------------------------------------
+# Under an offline CA, the CSR is the output and the certificate the input. A given certificate
+# is stored only if it holds the public key of its CSR, the key in the key secret: a certificate
+# for another node, or for a key that key_version replaced, is not.
+#
+# The CSR is unknown while a plan makes it, and the certificates to store must be known at plan.
+# A CSR made in this plan has no certificate yet, so that is decided first, here: this resource
+# is replaced with every new CSR, and its input is then the time of this plan.
+
+resource "terraform_data" "request_time" {
+  for_each = local.offline_leaves
+
+  input            = plantimestamp()
+  triggers_replace = tls_cert_request.leaf[each.key].cert_request_pem
+
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+# The offline CAs alone, from the variables: a data source that depends on a resource to be made
+# is read only at apply, and the certificates to store must be known at plan.
+data "tls_certificate" "offline_ca" {
+  for_each = { for k, ca in local.cas : k => ca.config.cert_pem if ca.config.offline }
+
+  content = each.value
+}
+
+locals {
+  # Each given PEM as its certificates, in order. The tls_certificate data source reads only the
+  # first certificate of its content.
+  signed_chains = {
+    for k, pem in var.signed_certificates : k => regexall("-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----", pem)
+  }
+}
+
+# The node or client certificate: the first of the PEM.
+data "tls_certificate" "signed" {
+  for_each = local.signed_chains
+
+  content = each.value[0]
+
+  lifecycle {
+    postcondition {
+      condition     = !self.certificates[0].is_ca
+      error_message = "signed_certificates[\"${each.key}\"] starts with a CA certificate: give the node or client certificate first, then its chain if any."
+    }
+  }
+}
+
+# The last certificate of the PEM, the same one when there is no chain: the CA signed it. Read
+# for its postcondition alone.
+# tflint-ignore: terraform_unused_declarations
+data "tls_certificate" "signed_chain_end" {
+  for_each = local.signed_chains
+
+  content = each.value[length(each.value) - 1]
+
+  lifecycle {
+    postcondition {
+      condition     = self.certificates[0].issuer == data.tls_certificate.offline_ca[local.leaves[each.key].ca].certificates[0].subject
+      error_message = "signed_certificates[\"${each.key}\"] was not signed by the ${local.leaves[each.key].ca} CA (${data.tls_certificate.offline_ca[local.leaves[each.key].ca].certificates[0].subject}), nor does its chain end there."
+    }
+  }
+}
+
+locals {
+  # The DER bytes of a PEM, one character per byte (ISO-8859-1), for byte-wise search. Every key
+  # here is ECDSA P-256: its SubjectPublicKeyInfo is this 26-byte header and a 65-byte point, the
+  # same bytes in a CSR and in a certificate signed from it.
+  p256_spki_header = textdecodebase64("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgA=", "ISO-8859-1")
+
+  signed_der  = { for k, chain in local.signed_chains : k => textdecodebase64(replace(replace(chain[0], "/-----[^-]+-----/", ""), "/\\s/", ""), "ISO-8859-1") }
+  request_der = { for k in keys(local.offline_leaves) : k => textdecodebase64(replace(replace(tls_cert_request.leaf[k].cert_request_pem, "/-----[^-]+-----/", ""), "/\\s/", ""), "ISO-8859-1") }
+  request_key = { for k, der in local.request_der : k => "${local.p256_spki_header}${regex("^(?s:.{65})", split(local.p256_spki_header, der)[1])}" }
+
+  # A CSR made in this plan is unknown, and has no certificate yet.
+  new_request = { for k, t in terraform_data.request_time : k => t.input == plantimestamp() }
+
+  current_signed = {
+    for k, der in local.signed_der : k => var.signed_certificates[k]
+    if local.new_request[k] ? false : strcontains(der, local.request_key[k])
+  }
+
+  leaf_cert_pem = merge(
+    { for k, c in tls_locally_signed_cert.leaf : k => c.cert_pem },
+    local.current_signed,
+  )
+
+  # rr_certgen takes whole days: cert_validity_hours rounded down, 1 to 3650. A command is shell:
+  # a client ID with other characters than these is quoted. Hosts, domains and names are safe.
+  signing_days = min(3650, max(1, floor(var.cert_validity_hours / 24)))
+
+  signing_commands = {
+    for k, l in local.offline_leaves : k => join(" ", concat(
+      l.ca == "nodes" ? [
+        "rr_certgen node --host=${var.nodes[l.name]} --port=${var.port} --domain=${var.trust_domain}",
+      ] : ["rr_certgen --spiffe-id=${can(regex("^[A-Za-z0-9._~:/@%+=,-]+$", l.uri)) ? l.uri : "'${replace(l.uri, "'", "'\\''")}'"}"],
+      [
+        "--name=${l.name} --csr=requests/${k}.csr --out-dir=signed/${k} --days=${local.signing_days}",
+        "--ca-cert=${l.ca}-ca.pem --ca-key=${l.ca}-ca.key",
+      ],
+      l.ca == "clients" ? ["--server-ca=nodes-ca.pem"] : [],
+      ["--force"],
+    ))
+  }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -366,26 +485,47 @@ data "aws_iam_policy_document" "node" {
 # When the certificates expire, read from each certificate itself: the date that TLS checks, in
 # UTC. The tls resources' own validity_end_time is in the local time of whoever ran Terraform.
 
-data "tls_certificate" "this" {
-  for_each = merge(
-    { for k, pem in local.ca_cert_pem : "ca/${k}" => pem },
-    { for k, c in tls_locally_signed_cert.leaf : k => c.cert_pem },
-  )
+data "tls_certificate" "ca" {
+  for_each = local.ca_cert_pem
+
+  content = each.value
+}
+
+data "tls_certificate" "leaf" {
+  for_each = { for k, c in tls_locally_signed_cert.leaf : k => c.cert_pem }
 
   content = each.value
 }
 
 locals {
-  certificate_expiry = { for k, c in data.tls_certificate.this : k => c.certificates[0].not_after }
+  certificate_expiry = merge(
+    { for k, c in data.tls_certificate.ca : "ca/${k}" => c.certificates[0].not_after },
+    { for k, c in data.tls_certificate.leaf : k => c.certificates[0].not_after },
+    { for k in keys(local.current_signed) : k => data.tls_certificate.signed[k].certificates[0].not_after },
+  )
 
   # What a node needs to keep working: its own certificate, the node CA that its peers check it
   # against, and the client CA that its clients are checked against. The earliest end date wins.
+  # A node whose certificate waits to be signed has none.
   node_expiry_candidates = {
     for k in keys(var.nodes) : k => [for c in ["node/${k}", "ca/nodes", "ca/clients"] : local.certificate_expiry[c]]
+    if contains(keys(local.certificate_expiry), "node/${k}")
   }
   node_certificate_expiry = {
-    for k, ts in local.node_expiry_candidates : k => [
-      for t in ts : t if alltrue([for u in ts : timecmp(t, u) <= 0])
-    ][0]
+    for k in keys(var.nodes) : k => (
+      contains(keys(local.node_expiry_candidates), k) ? [
+        for t in local.node_expiry_candidates[k] : t if alltrue([for u in local.node_expiry_candidates[k] : timecmp(t, u) <= 0])
+      ][0] : null
+    )
   }
+
+  # Under an offline CA, in path order: what has no current certificate, and what is within
+  # cert_early_renewal_hours of its end.
+  certificates_to_sign = sort([
+    for k in keys(local.offline_leaves) : k
+    if !contains(keys(local.current_signed), k) || timecmp(
+      lookup(local.certificate_expiry, k, plantimestamp()),
+      timeadd(plantimestamp(), "${var.cert_early_renewal_hours}h"),
+    ) < 0
+  ])
 }
