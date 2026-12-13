@@ -92,6 +92,21 @@ run "rr_conf_has_what_the_node_needs" {
   }
 }
 
+# The server refuses server_role = read_replica at start: a read replica runs as clustered, and
+# found_cluster joins it with add-node --read-only.
+run "read_replica_runs_as_clustered" {
+  command = plan
+
+  variables {
+    role = "read_replica"
+  }
+
+  assert {
+    condition     = contains(split("\n", output.rr_conf), "server_role = clustered") && !strcontains(output.rr_conf, "read_replica")
+    error_message = "A read replica must run with server_role = clustered: ${output.rr_conf}"
+  }
+}
+
 run "a_section_is_written_once" {
   command = plan
 

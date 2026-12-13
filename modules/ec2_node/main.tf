@@ -18,9 +18,12 @@ locals {
   zone = data.aws_subnet.this.availability_zone
 
   # rr.conf: what the module writes, then var.settings. Paths are those of the server image.
+  # A read replica runs as clustered: the server takes no server_role = read_replica yet (it
+  # refuses to start, ratchet-server server_role.c). found_cluster joins it with add-node
+  # --read-only, so it never votes.
   base_settings = {
     server = {
-      server_role = var.role
+      server_role = var.role == "standalone" ? "standalone" : "clustered"
       zone        = local.zone
       listen_addr = "0.0.0.0"
       listen_port = tostring(var.port)
