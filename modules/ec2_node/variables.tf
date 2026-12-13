@@ -35,7 +35,7 @@ variable "port" {
 }
 
 variable "role" {
-  description = "server_role: standalone (one node, no cluster), clustered, or read_replica (serves consumers, never votes)."
+  description = "standalone (one node, no cluster), clustered, or read_replica (serves consumers, never votes). A read replica runs with server_role = clustered, as the server takes no read_replica role yet: found_cluster joins it with add-node --read-only."
   type        = string
   default     = "clustered"
 

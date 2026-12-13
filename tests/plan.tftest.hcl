@@ -263,8 +263,8 @@ run "three_clustered_and_a_replica" {
   }
 
   assert {
-    condition     = length(module.node) == 4 && strcontains(output.rr_conf["replica-0"], "server_role = read_replica")
-    error_message = "One ec2_node per node, each with its own role."
+    condition     = length(module.node) == 4 && strcontains(output.rr_conf["replica-0"], "server_role = clustered")
+    error_message = "One ec2_node per node; a read replica runs as server_role = clustered, since the server refuses read_replica."
   }
 }
 

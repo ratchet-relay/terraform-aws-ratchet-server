@@ -63,7 +63,9 @@ pull-through cache for nodes without a way to ghcr.io; it must carry the release
 
 For a single node, give one node with `role = "standalone"`. A cluster has 3 to 16 clustered
 nodes, plus any read replicas (`role = "read_replica"`). Each node's subnet sets its zone in
-`rr.conf`, so spread the clustered nodes over availability zones.
+`rr.conf`, so spread the clustered nodes over availability zones. A read replica runs with
+`server_role = clustered`, since the server takes no `read_replica` role yet: `found_cluster`
+joins it with `add-node --read-only`, so it never votes.
 
 **Founding.** After the first apply, every node starts and waits to be founded. The `found_cluster`
 output gives the commands. Run them with the admin client's cert and key, from a host that can

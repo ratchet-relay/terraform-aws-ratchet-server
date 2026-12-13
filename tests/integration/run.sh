@@ -494,7 +494,7 @@ test_ec2_cluster() {
 
 	local conf missing=
 	conf=$(json_get "$before" 'c["rr_conf"]["replica-0"]')
-	for line in 'server_role = read_replica' 'zone = us-east-1a' 'listen_port = 7443' \
+	for line in 'server_role = clustered' 'zone = us-east-1a' 'listen_port = 7443' \
 		'tls_cert = /etc/ratchet/tls/server.pem' 'peer_tls_ca = /etc/ratchet/tls/nodes-ca.pem' \
 		'admin_principal = spiffe://example.org/admin' 'kek_path = /etc/ratchet/keys/kek.bin' \
 		'file_encryption_enabled = true' 'txlog_file_bytes = 512MB' 'file = stderr'; do

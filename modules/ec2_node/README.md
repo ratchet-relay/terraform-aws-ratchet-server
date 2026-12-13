@@ -147,7 +147,7 @@ not replace a running node: the next replacement picks it up.
 | port | Port of the node listener (listen\_port), as in its certificate. | `number` | `7443` | no |
 | private\_ip | Fixed private IP of the node, or null to take one from the subnet. Either way it stays across instance replacements. | `string` | `null` | no |
 | restore\_snapshot\_id | Snapshot of a data volume to restore, such as one from the backup module. Setting it replaces the data volume with one made from the snapshot, and the instance with it. The old volume is deleted after its final snapshot, so final\_snapshot must be on. Once applied, it can be dropped: that changes nothing. Restore a standalone node only: a clustered node restored from an older copy can lose committed entries (see the backup module). | `string` | `null` | no |
-| role | server\_role: standalone (one node, no cluster), clustered, or read\_replica (serves consumers, never votes). | `string` | `"clustered"` | no |
+| role | standalone (one node, no cluster), clustered, or read\_replica (serves consumers, never votes). A read replica runs with server\_role = clustered, as the server takes no read\_replica role yet: found\_cluster joins it with add-node --read-only. | `string` | `"clustered"` | no |
 | root\_volume\_size\_gib | Size of the root volume. The server's data is on the data volume, not here. | `number` | `20` | no |
 | settings | More rr.conf settings, by section, for example { storage = { txlog\_file\_bytes = "512MB" } }. The settings that this module writes (listener, TLS files, KEK, role, zone, admin principal, extension path, log format and file) cannot be set here: use the module's variables. | `map(map(string))` | `{}` | no |
 | tags | Tags for every resource. | `map(string)` | `{}` | no |
