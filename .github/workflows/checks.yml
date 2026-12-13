@@ -3,6 +3,11 @@ name: Checks
 # Static checks (layer 1) and plan-only terraform tests (layer 2): on every pull request and every
 # push. merge_group runs them in the merge queue too, which GitHub needs when they are required
 # checks. The integration tests run only in the merge queue: see integration.yml.
+#
+# A change to only Markdown files and .github/ skips every job but "changed files", except that a
+# change to .github/workflows/ or .github/scripts/ runs them all, and a change to a README runs
+# terraform-docs. GitHub counts a skipped job as passed, so the required checks still pass. Paths
+# filters on the triggers would leave a required check waiting forever instead.
 on:
   pull_request:
   push:
@@ -24,8 +29,30 @@ env:
   TERRAFORM_DOCS_IMAGE: quay.io/terraform-docs/terraform-docs:0.25.1
 
 jobs:
+  changes:
+    name: changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      docs: ${{ steps.diff.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Does the change touch code, CI or a README?
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.event.after }}
+        run: .github/scripts/code_changed.sh
+
   fmt-validate:
     name: fmt and validate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,7 +85,7 @@ jobs:
       # does not read: check it on its own. shellcheck comes with the runner.
       - name: shellcheck, the scripts and the rendered node bootstrap
         run: |
-          shellcheck tests/integration/run.sh modules/ec2_node/tests/ratchet_fetch.sh modules/ec2_node/tests/cert_metric.sh
+          shellcheck .github/scripts/code_changed.sh tests/integration/run.sh modules/ec2_node/tests/ratchet_fetch.sh modules/ec2_node/tests/cert_metric.sh
           d=modules/ec2_node/tests/bootstrap
           for monitor in false true; do
             for monitoring in false true; do
@@ -82,6 +109,8 @@ jobs:
         run: modules/ec2_node/tests/cert_metric.sh "$RUNNER_TEMP/bootstrap-false-true.sh"
 
   tflint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -98,6 +127,8 @@ jobs:
             -c 'tflint --init && tflint --recursive --config=/data/.tflint.hcl --format=compact'
 
   trivy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -111,6 +142,8 @@ jobs:
 
   docs:
     name: terraform-docs
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -134,6 +167,8 @@ jobs:
 
   unit-tests:
     name: terraform test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
