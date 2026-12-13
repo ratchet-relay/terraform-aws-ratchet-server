@@ -33,7 +33,8 @@ is missing: it never changes under the node's data.
 
 With `monitor_secret_arns`, the node also gets the monitor client's cert and key and a
 `ratchet-health` command. It runs `rr_health` in the container, and its exit code is 0 healthy,
-1 degraded, 2 unhealthy. The monitor client needs an ACL rule with monitor on `"*"`.
+6 degraded, 7 unhealthy, or 3 when the node doesn't answer. The monitor client needs an ACL rule
+with monitor on `"*"`.
 
 With `monitoring`, from [modules/monitoring](../monitoring/README.md), the node does its part:
 
