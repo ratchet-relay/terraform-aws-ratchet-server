@@ -8,7 +8,8 @@ AWS, on EC2 or on EKS.
 
 > [!WARNING]
 > Work in progress, like the server itself. The EC2 path is written but has not yet booted in a
-> real AWS account: that waits for the first published server image. EKS is still a stub.
+> real AWS account: that waits for the first published server image. The EKS path has the same
+> limit, and needs the Helm chart's `kek.encoding` ([chart PR 2](https://github.com/ratchet-relay/helm-chart-ratchet-server/pull/2)).
 
 ## Layout
 
@@ -20,10 +21,10 @@ AWS, on EC2 or on EKS.
 | `modules/ec2_node` | One node: instance, its own network interface and EBS data volume, IAM role, the server image under systemd | written |
 | `modules/monitoring` | The server log in CloudWatch Logs, alarms on each node's status checks and certificates, an SNS topic | written |
 | `modules/backup` | Scheduled snapshots of every node's data volume (Data Lifecycle Manager) | written |
-| `modules/eks` | The AWS side of an EKS install (IRSA roles, storage class), and the Helm chart | stub |
+| `modules/eks` | The AWS side of an EKS install: per-pod secret access through EKS Pod Identity (or IRSA), the gp3 storage class, external-dns's role, and the values for the [Helm chart](https://github.com/ratchet-relay/helm-chart-ratchet-server) | written |
 | root module | An EC2 cluster: `pki`, `dns`, `security_groups`, one `ec2_node` for each node, and optionally `monitoring` and `backup` | written |
 | `examples/ec2-standalone`, `examples/ec2-three-node` | The root module, one node or three | written |
-| `examples/eks-three-node` | | stub |
+| `examples/eks-three-node` | `dns`, `pki`, `backup` and `eks` for three nodes on an existing EKS cluster | written |
 
 ## An EC2 cluster
 
@@ -158,7 +159,8 @@ What a snapshot can restore depends on the role:
 - **The cluster name is a namespace shared with the UI module.** Everything here is named from
   `ratchet` and the cluster `name`: secrets under `ratchet/<name>/` (`ca/`, `node/`, `client/`),
   the KMS aliases `alias/ratchet-<name>` and `alias/ratchet-<name>-monitoring`, the security
-  group `ratchet-<name>-node`, IAM roles and instance profiles `ratchet-node-*`, the log group
+  group `ratchet-<name>-node`, IAM roles and instance profiles `ratchet-node-*`, the EKS roles
+  `ratchet-<name>-pods` and `ratchet-<name>-external-dns`, the storage class `ratchet-<name>`, the log group
   `/ratchet/<name>`, the topic `ratchet-<name>-alarms`, alarms `ratchet-<name>-<node>-*`, the
   backup role `ratchet-backup-*`, and the tags `ratchet:cluster`, `ratchet:node`, `ratchet:volume`
   and `ratchet:snapshot`. The
