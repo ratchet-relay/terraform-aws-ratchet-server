@@ -143,11 +143,12 @@ variable "monitor_client" {
 }
 
 variable "node_ca" {
-  description = "The CA of the node certificates: { generate = true }, or { cert_pem, key_secret_arn } of your own. See the pki module."
+  description = "The CA of the node certificates: { generate = true }; { cert_pem, key_secret_arn } of your own; or { cert_pem, offline = true }, which keeps the CA key out of AWS and signs through signed_certificates. See the pki module."
   type = object({
     generate       = optional(bool, false)
     cert_pem       = optional(string)
     key_secret_arn = optional(string)
+    offline        = optional(bool, false)
   })
   nullable = false
 }
@@ -158,8 +159,16 @@ variable "client_ca" {
     generate       = optional(bool, false)
     cert_pem       = optional(string)
     key_secret_arn = optional(string)
+    offline        = optional(bool, false)
   })
   nullable = false
+}
+
+variable "signed_certificates" {
+  description = "Under an offline CA: the certificates you signed from certificate_requests, as PEM by path (node/<name>, client/<name>). See the pki module."
+  type        = map(string)
+  default     = {}
+  nullable    = false
 }
 
 variable "ca_key_readers" {

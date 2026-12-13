@@ -33,6 +33,7 @@ module "pki" {
   node_readable_clients   = local.monitor
   node_ca                 = var.node_ca
   client_ca               = var.client_ca
+  signed_certificates     = var.signed_certificates
   ca_key_readers          = var.ca_key_readers
   create_kms_key          = var.create_kms_key
   kms_key_arn             = var.kms_key_arn

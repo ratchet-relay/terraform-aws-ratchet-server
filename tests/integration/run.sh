@@ -255,6 +255,117 @@ test_pki_brought_ca() {
 	destroy "${vars[@]}" || return 1
 }
 
+# sign_requests DIR: sign every CSR of certificates_to_sign with the CA keys in DIR/cakeys, as
+# rr_certgen does, into DIR/signed/<path>/<name>.crt, with server-ca.crt next to a client's.
+sign_requests() {
+	local d=$1 reqs p ca eku
+	reqs=$(tf output -json certificate_requests)
+	for p in $(json_get "$(tf output -json certificates_to_sign)" '" ".join(c)'); do
+		ca=$(json_get "$reqs" "c['$p']['ca']")
+		eku=clientAuth
+		[ "$ca" = nodes ] && eku=serverAuth,clientAuth
+		mkdir -p "$d/req/${p%/*}" "$d/signed/$p"
+		json_get "$reqs" "c['$p']['csr_pem']" >"$d/req/$p.csr"
+		printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+			"extendedKeyUsage=$eku" "subjectAltName=URI:$(json_get "$reqs" "c['$p']['uri']")" >"$d/req/$p.ext"
+		openssl x509 -req -in "$d/req/$p.csr" -CA "$d/ca/$ca-ca.pem" -CAkey "$d/cakeys/$ca-ca.key" \
+			-out "$d/signed/$p/${p#*/}.crt" -days 90 -extfile "$d/req/$p.ext" \
+			-set_serial "0x$(openssl rand -hex 15)" 2>/dev/null || return 1
+		[ "$ca" = nodes ] || cp "$d/ca/nodes-ca.pem" "$d/signed/$p/server-ca.crt"
+	done
+}
+
+# to_sign_is JSON-LIST: certificates_to_sign is exactly that.
+to_sign_is() {
+	local got
+	got=$(tf output -json certificates_to_sign)
+	[ "$got" = "$1" ] && ok "certificates_to_sign is $1" || fail "certificates_to_sign is $got, not $1"
+}
+
+# check_offline DIR: what an offline cluster with every certificate signed holds.
+check_offline() {
+	local d=$1 p=ratchet_off_
+	for n in 0 1; do
+		check_leaf "$d" "${p}node_ratchet-$n" "$WORK/off/ca/nodes-ca.pem" \
+			"spiffe://example.org/node/ratchet-$n.mq.internal:7443" "TLS Web Server Authentication, TLS Web Client Authentication"
+	done
+	check_leaf "$d" "${p}client_admin" "$WORK/off/ca/clients-ca.pem" "spiffe://example.org/rr/admin" "TLS Web Client Authentication"
+	check_expiry "$d" "$p" ratchet-0=node/ratchet-0 ratchet-1=node/ratchet-1
+	state_holds_no_keys "$d"/*_key "$d"/*_kek "$WORK/off/cakeys"/*.key
+}
+
+test_pki_offline() {
+	start pki_offline || return 1
+	local d=$WORK/off ca
+	mkdir -p "$d/ca" "$d/cakeys" "$d/signed"
+	for ca in nodes:0 clients:1; do
+		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$d/cakeys/${ca%:*}-ca.key" \
+			-out "$d/ca/${ca%:*}-ca.pem" -subj "/CN=offline ${ca%:*} ca" -days 365 \
+			-addext "basicConstraints=critical,CA:TRUE,pathlen:${ca#*:}" \
+			-addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null || return 1
+	done
+	local vars=(-var "ca_dir=$d/ca" -var "signed_dir=$d/signed")
+
+	# First apply: keys and CSRs, no certificate.
+	apply "${vars[@]}" || return 1
+	grep -q '/key$' <<<"$(moto names ratchet/off/ca/)" && fail "a CA key secret was made for an offline CA" || ok "no CA key secret for an offline CA"
+	[ "$(tf output -json ca_key_readers)" = '[]' ] && ok "no CA key readers" || fail "ca_key_readers: $(tf output -json ca_key_readers)"
+	to_sign_is '["client/admin","node/ratchet-0","node/ratchet-1"]'
+	dump ratchet/off/ "$d/out0" || return 1
+	[ -f "$d/out0/ratchet_off_node_ratchet-0_key" ] && [ ! -e "$d/out0/ratchet_off_node_ratchet-0_cert" ] &&
+		ok "a node has its key and no certificate before signing" || fail "before signing: $(ls "$d/out0")"
+	[ "$(tf output -json node_certificate_expiry)" = '{"ratchet-0":null,"ratchet-1":null}' ] &&
+		ok "a node with no certificate has no end date" || fail "node_certificate_expiry: $(tf output -json node_certificate_expiry)"
+	plan_is_clean "${vars[@]}"
+
+	# Second apply: the signed certificates are stored.
+	sign_requests "$d" || return 1
+	apply "${vars[@]}" || return 1
+	to_sign_is '[]'
+	dump ratchet/off/ "$d/out1" || return 1
+	check_offline "$d/out1"
+	plan_is_clean "${vars[@]}"
+
+	# Within the renewal window, a stored certificate is listed again, and stays stored.
+	apply "${vars[@]}" -var cert_early_renewal_hours=2400 || return 1
+	to_sign_is '["client/admin","node/ratchet-0","node/ratchet-1"]'
+	apply "${vars[@]}" || return 1
+	to_sign_is '[]'
+
+	# A certificate for another node's key is not stored: ratchet-0 keeps its own.
+	local mine=$d/signed/node/ratchet-0/ratchet-0.crt
+	cp "$mine" "$d/mine.crt"
+	cp "$d/signed/node/ratchet-1/ratchet-1.crt" "$mine"
+	apply "${vars[@]}" || return 1
+	to_sign_is '["node/ratchet-0"]'
+	dump ratchet/off/ "$d/swap" || return 1
+	cmp -s "$d/out1/ratchet_off_node_ratchet-0_cert" "$d/swap/ratchet_off_node_ratchet-0_cert" &&
+		ok "a certificate for another key is not stored" || fail "ratchet-0 now holds another node's certificate"
+	cp "$d/mine.crt" "$mine"
+	apply "${vars[@]}" || return 1
+	to_sign_is '[]'
+
+	# New keys: the old certificates no longer count, until the new CSRs are signed.
+	apply "${vars[@]}" -var key_version=2 || return 1
+	to_sign_is '["client/admin","node/ratchet-0","node/ratchet-1"]'
+	dump ratchet/off/ "$d/out2" || return 1
+	cmp -s "$d/out1/ratchet_off_node_ratchet-0_key" "$d/out2/ratchet_off_node_ratchet-0_key" && fail "the key did not change with key_version" || ok "the key changed with key_version"
+	if [ -e "$d/out2/ratchet_off_node_ratchet-0_cert" ]; then
+		cmp -s "$d/out1/ratchet_off_node_ratchet-0_cert" "$d/out2/ratchet_off_node_ratchet-0_cert" &&
+			ok "the old certificate stays in its secret until the new one is applied" || fail "the certificate changed before signing"
+	else
+		fail "the old certificate was removed from its secret"
+	fi
+	plan_is_clean "${vars[@]}" -var key_version=2
+	sign_requests "$d" || return 1
+	apply "${vars[@]}" -var key_version=2 || return 1
+	to_sign_is '[]'
+	dump ratchet/off/ "$d/out3" || return 1
+	check_offline "$d/out3"
+	plan_is_clean "${vars[@]}" -var key_version=2
+	destroy "${vars[@]}" -var key_version=2 || return 1
+}
+
 test_wiring() {
 	start wiring || return 1
 	apply || return 1
@@ -391,7 +502,7 @@ command -v openssl >/dev/null || { echo "openssl not found" >&2; exit 2; }
 moto reset || { echo "moto does not answer at $MOTO_ENDPOINT" >&2; exit 2; }
 terraform version | head -1
 
-for t in test_pki_generated test_pki_brought_ca test_wiring test_ec2_cluster; do
+for t in test_pki_generated test_pki_brought_ca test_pki_offline test_wiring test_ec2_cluster; do
 	if ! "$t"; then
 		fail "$t stopped early"
 	fi

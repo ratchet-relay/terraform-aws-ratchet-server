@@ -12,6 +12,7 @@ The endpoint is MOTO_ENDPOINT, default http://127.0.0.1:5055.
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 ENDPOINT = os.environ.get("MOTO_ENDPOINT", "http://127.0.0.1:5055").rstrip("/")
@@ -53,7 +54,13 @@ def main(argv):
             print(call("CreateSecret", {"Name": argv[2], "SecretString": f.read()})["ARN"])
     elif cmd == "dump" and len(argv) == 4:
         for name in names(argv[2]):
-            value = call("GetSecretValue", {"SecretId": name})["SecretString"]
+            try:
+                value = call("GetSecretValue", {"SecretId": name})["SecretString"]
+            except urllib.error.HTTPError as e:
+                # A secret with no current value, such as a certificate still to sign: no file.
+                if e.code == 400 and b"ResourceNotFoundException" in e.read():
+                    continue
+                raise
             with open(os.path.join(argv[3], name.replace("/", "_")), "w") as f:
                 f.write(value)
     elif cmd == "policy" and len(argv) == 3:
