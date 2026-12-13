@@ -141,8 +141,9 @@ retry /usr/local/sbin/ratchet-fetch
 %{ if monitor_cert != "" ~}
 
 # ratchet-health: the node's health, as rr_health reports it (exit 0 ok, 6 degraded, 7 unhealthy,
-# 3 no answer). The monitor client needs an ACL rule with monitor on "*". Options take the
-# --opt=VALUE form, which the server's tools prefer: a value that starts with - must use it.
+# 3 no answer, 1 refused, 2 usage). The monitor client needs an ACL rule with monitor on "*".
+# Options take the --opt=VALUE form, which the server's tools prefer: a value that starts with -
+# must use it.
 cat >/usr/local/bin/ratchet-health <<'HEALTH'
 #!/bin/bash
 exec docker exec ratchet rr_health --host=127.0.0.1 --port=${port} \
