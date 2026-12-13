@@ -13,11 +13,14 @@ provider "aws" {
   skip_metadata_api_check     = true
 
   endpoints {
+    cloudwatch     = var.endpoint
     ec2            = var.endpoint
     iam            = var.endpoint
     kms            = var.endpoint
+    logs           = var.endpoint
     route53        = var.endpoint
     secretsmanager = var.endpoint
+    sns            = var.endpoint
     ssm            = var.endpoint
     sts            = var.endpoint
   }

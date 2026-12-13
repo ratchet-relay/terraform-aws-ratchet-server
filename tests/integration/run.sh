@@ -435,6 +435,33 @@ sys.exit(0 if got == want and kept else 1)
 ' "$@"
 }
 
+# check_monitoring CLUSTER NODE...: the log group has a stream for each NODE, the nodes that
+# report, and no other; every node has its status check alarms on its current instance, and each
+# NODE a certificate alarm on its own metric; every alarm notifies the topic.
+check_monitoring() {
+	local c=$1 streams alarms
+	shift
+	streams=$(moto streams /ratchet/it | tr '\n' ' ')
+	[ "$streams" = "$(printf '%s ' "$@")" ] && ok "the log group has a stream for each reporting node: $*" || fail "log streams: $streams"
+	alarms=$(moto alarms ratchet-it-)
+	python3 -I -c '
+import json, sys
+c, got, reporting = json.loads(sys.argv[1]), json.loads(sys.argv[2]), set(sys.argv[3:])
+m = c["monitoring"]
+want = {}
+for k, i in c["instance_ids"].items():
+    for check, name in m["alarm_names"][k].items():
+        if check == "certificate":
+            want[name] = ("Ratchet", {"Cluster": "it", "Node": k})
+        else:
+            want[name] = ("AWS/EC2", {"InstanceId": i})
+certs = {k for k in c["instance_ids"] if "certificate" in m["alarm_names"][k]}
+ok = (set(got) == set(want) and certs == reporting
+      and all((a["namespace"], a["dimensions"]) == want[n] and a["actions"] == [m["alarm_topic_arn"]] for n, a in got.items()))
+sys.exit(0 if ok else 1)
+' "$c" "$alarms" "$@" && ok "each node has its alarms on its current instance, all notifying the topic" || fail "alarms: $alarms"
+}
+
 test_ec2_cluster() {
 	start ec2_cluster || return 1
 	apply || return 1
@@ -468,6 +495,9 @@ test_ec2_cluster() {
 	plan_changes_only -- \
 		'module.cluster.module.security_groups.aws_vpc_security_group_ingress_rule.peers'
 
+	[ "$(json_get "$before" 'c["monitoring"]["log_group_name"]')" = /ratchet/it ] && ok "monitoring: the log group is /ratchet/<name>" || fail "monitoring: $before"
+	check_monitoring "$before" ratchet-0 ratchet-1 ratchet-2
+
 	[ "$(json_get "$before" 'c["images"]["ratchet-0"]')" = ghcr.io/ratchet-relay/ratchet-server:v0.1.0 ] && ok "nodes run the release image of server_version" || fail "images: $before"
 	[ "$(json_get "$before" 'all(t == c["certificate_expiry"]["node/" + k] for k, t in c["node_certificate_expiry"].items()) and len(c["node_certificate_expiry"]) == 4')" = True ] &&
 		ok "node_certificate_expiry gives each node its certificate's end date" || fail "node_certificate_expiry: $before"
@@ -483,10 +513,18 @@ test_ec2_cluster() {
 	replaced_only "$mid" "$after" ratchet-1 ratchet-2 replica-0 && ok "the cluster's version replaces the other nodes" || fail "after the cluster's version: $mid => $after"
 	apply -var "server_version=$v2" || return 1
 	replaced_only "$after" "$(tf output -json cluster)" && ok "dropping a node's version that equals the cluster's changes nothing" || fail "dropping ratchet-0's version replaced a node"
+	check_monitoring "$(tf output -json cluster)" ratchet-0 ratchet-1 ratchet-2
+
+	# Monitoring turned on for the node held back: that node alone is replaced.
+	before=$(tf output -json cluster)
+	apply -var "server_version=$v2" -var replica_monitoring=true || return 1
+	after=$(tf output -json cluster)
+	replaced_only "$before" "$after" replica-0 && ok "turning on a held-back node's monitoring replaces that node alone" || fail "after replica-0's monitoring: $before => $after"
+	check_monitoring "$after" ratchet-0 ratchet-1 ratchet-2 replica-0
 
 	# moto keeps a terminated instance's primary interface attached and refuses to detach it, so
 	# the interfaces cannot be destroyed: drop them from the state when that is the only error.
-	if ! tf destroy -auto-approve -no-color -var "server_version=$v2" >"$WORK/destroy.log" 2>&1; then
+	if ! tf destroy -auto-approve -no-color -var "server_version=$v2" -var replica_monitoring=true >"$WORK/destroy.log" 2>&1; then
 		if [ "$(grep -c '^Error: ' "$WORK/destroy.log")" != "$(grep -c '^Error: detaching EC2 Network Interface' "$WORK/destroy.log")" ] ||
 			! grep -q 'device index 0 and networkCard index 0 cannot be detached' "$WORK/destroy.log"; then
 			cat "$WORK/destroy.log"
@@ -494,7 +532,7 @@ test_ec2_cluster() {
 		fi
 		tf state list | grep 'aws_network_interface\.this$' | while read -r a; do tf state rm "$a" >/dev/null; done
 	fi
-	destroy -var "server_version=$v2" || return 1
+	destroy -var "server_version=$v2" -var replica_monitoring=true || return 1
 }
 
 command -v terraform >/dev/null || { echo "terraform not found" >&2; exit 2; }

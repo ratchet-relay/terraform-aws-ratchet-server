@@ -137,6 +137,34 @@ variable "monitor_secret_arns" {
   default = null
 }
 
+variable "monitoring" {
+  description = <<-EOT
+    The node's part of the monitoring module, or null for none. log_group and log_stream: Docker's
+    awslogs driver writes the server log there, and `journalctl -u ratchet` keeps showing it.
+    metric_namespace: a timer publishes CertificateDaysLeft there every 15 minutes, the days left
+    on the certificate the server presents, or on the node CA or client CA if one ends sooner.
+    policy_json: the monitoring module's node_policy_json for this node. Turning it on or off, or a
+    new log group, stream or namespace, replaces the instance; a new policy does not.
+  EOT
+  type = object({
+    log_group        = string
+    log_stream       = string
+    metric_namespace = string
+    policy_json      = string
+  })
+  default = null
+
+  # They go into the unit's ExecStart line and the timer's script, unquoted by the shell.
+  validation {
+    condition = var.monitoring == null || (
+      can(regex("^/[A-Za-z0-9_./-]+$", try(var.monitoring.log_group, ""))) &&
+      can(regex("^[A-Za-z0-9_.-]+$", try(var.monitoring.log_stream, ""))) &&
+      can(regex("^[A-Za-z0-9_./-]+$", try(var.monitoring.metric_namespace, "")))
+    )
+    error_message = "monitoring needs a log_group that starts with /, and a log_stream and metric_namespace of letters, digits, '_', '.', '-' (and '/' in the namespace)."
+  }
+}
+
 variable "node_policy_json" {
   description = "IAM policy that lets the node read its secrets: the pki module's node_policy_json for this node."
   type        = string

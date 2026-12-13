@@ -94,6 +94,17 @@ output "certificates_to_sign" {
   value       = module.pki.certificates_to_sign
 }
 
+output "monitoring" {
+  description = "With monitoring on: { log_group_name, alarm_topic_arn, kms_key_arn, metric_namespace, alarm_names }, alarm_names by node name. null with monitoring off."
+  value = var.monitoring == null ? null : {
+    log_group_name   = module.monitoring[0].log_group_name
+    alarm_topic_arn  = module.monitoring[0].alarm_topic_arn
+    kms_key_arn      = module.monitoring[0].kms_key_arn
+    metric_namespace = module.monitoring[0].metric_namespace
+    alarm_names      = module.monitoring[0].alarm_names
+  }
+}
+
 output "found_cluster" {
   description = "The commands that found the cluster once every node is up, run as the admin client: start-cluster, then add-node for each read replica. Empty for a standalone node."
   value = length(local.clustered) == 0 ? [] : concat(
